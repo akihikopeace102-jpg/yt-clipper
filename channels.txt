@@ -1,0 +1,6 @@
+# Add one YouTube channel ID per line.
+# Channel IDs start with UC and look like UCxxxxxxxxxxxxxxxxxxxxxx.
+# Blank lines and lines starting with # are ignored.
+#
+# Example:
+# UC1234567890abcdefghijkl

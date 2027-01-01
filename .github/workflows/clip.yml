@@ -1,0 +1,92 @@
+name: Auto Clips
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      fast_fallback:
+        description: "Use YouTube auto captions instead of ClipsAI and WhisperX"
+        required: false
+        default: false
+        type: boolean
+      target_url:
+        description: "Optional YouTube video URL to clip immediately"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-clips
+  cancel-in-progress: false
+
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libmagic1 fonts-dejavu-core
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: auto_clip.py
+
+      - name: Install base Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install yt-dlp requests
+
+      - name: Install ClipsAI and WhisperX
+        if: ${{ inputs.fast_fallback != true }}
+        run: |
+          python -m pip install clipsai "whisperx@git+https://github.com/m-bain/whisperx.git"
+
+      - name: Write YouTube cookies
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then
+            umask 077
+            printf '%s\n' "$YT_COOKIES" > /tmp/cookies.txt
+          fi
+
+      - name: Run clip pipeline
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_PRIVACY: public
+          MAX_CLIPS_PER_RUN: "2"
+          YT_COOKIES_FILE: /tmp/cookies.txt
+          USE_FAST_FALLBACK: ${{ inputs.fast_fallback && '1' || '0' }}
+          TARGET_URL: ${{ inputs.target_url }}
+          CTA_TEXT: ${{ secrets.CTA_TEXT || vars.CTA_TEXT }}
+          AFFILIATE_URL: ${{ secrets.AFFILIATE_URL || vars.AFFILIATE_URL }}
+        run: python auto_clip.py
+
+      - name: Commit processed state and upload log
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- processed.json uploads_log.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "Update processed videos and upload log"
+            git push
+          fi
+
+      - name: Delete cookies file
+        if: always()
+        run: rm -f /tmp/cookies.txt

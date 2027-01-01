@@ -1,0 +1,6 @@
+work/
+.env
+*.mp4
+*.vtt
+__pycache__/
+cookies.txt
