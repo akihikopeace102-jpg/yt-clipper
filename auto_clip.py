@@ -79,6 +79,12 @@ QUESTION_RE = re.compile(
 )
 HOOK_KEYWORD_RE = re.compile(r"\b(?:never|stop|mistake|secret)\b", re.IGNORECASE)
 NON_SPEECH_RE = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\)|[\s\u266a\u266b\u266c])+$")
+SENTENCE_RE = re.compile(r"[^.!?\u3002\uff01\uff1f]+[.!?\u3002\uff01\uff1f]*")
+LEADING_FILLER_RE = re.compile(
+    r"^(?:so|and|but|well|now|okay|ok|anyway|basically|honestly|"
+    r"you know|i mean)\b[\s,;:]*",
+    re.IGNORECASE,
+)
 
 STOPWORDS = frozenset(
     """
@@ -125,6 +131,7 @@ class Config:
     privacy: str
     cta_text: str
     affiliate_url: str
+    long_video_seconds: float
 
 
 @dataclass
@@ -212,6 +219,11 @@ def load_config():
             "YT_PRIVACY must be one of: " + ", ".join(sorted(ALLOWED_PRIVACY))
         )
 
+    long_video_minutes = env_float("LONG_VIDEO_FAST_FALLBACK_MINUTES", 45.0)
+    if long_video_minutes < 0:
+        LOG.warning("LONG_VIDEO_FAST_FALLBACK_MINUTES cannot be negative. Using 45.")
+        long_video_minutes = 45.0
+
     return Config(
         min_dur=min_dur,
         max_dur=max_dur,
@@ -220,6 +232,7 @@ def load_config():
         privacy=privacy,
         cta_text=os.getenv("CTA_TEXT", "").strip(),
         affiliate_url=os.getenv("AFFILIATE_URL", "").strip(),
+        long_video_seconds=long_video_minutes * 60.0,
     )
 
 
@@ -1044,15 +1057,33 @@ def truncate_at_word(text, max_chars):
     return cut
 
 
+def clean_hook_text(text):
+    hook = normalize_whitespace(text)
+    for _ in range(3):
+        stripped = LEADING_FILLER_RE.sub("", hook).strip()
+        if stripped == hook:
+            break
+        hook = stripped
+    hook = hook.lstrip(",;:- ")
+    if hook:
+        hook = hook[0].upper() + hook[1:]
+    return hook
+
+
 def extract_hook_line(transcript):
     text = normalize_whitespace(transcript)
     if not text:
         return "Watch this"
 
-    match = re.match(r"^(.{12,}?[.!?\u3002\uff01\uff1f])(?:\s|$)", text)
-    hook = match.group(1).strip() if match else ""
+    hook = ""
+    for match in SENTENCE_RE.finditer(text):
+        candidate = clean_hook_text(match.group(0))
+        if len(WORD_RE.findall(candidate)) >= 5:
+            hook = candidate
+            break
+
     if not hook or len(WORD_RE.findall(hook)) < 4:
-        hook = " ".join(text.split()[:14]).strip()
+        hook = clean_hook_text(" ".join(text.split()[:14]))
 
     if len(hook) > 180:
         hook = truncate_at_word(hook, 180)
@@ -1063,6 +1094,12 @@ def make_title_base(hook_line):
     base = normalize_whitespace(hook_line)
     base = re.sub(r"(?i)(?:\s*#shorts)+\s*$", "", base).strip()
     base = truncate_at_word(base, TITLE_BASE_LIMIT)
+    base = re.sub(
+        r"(?i)(?:\s+(?:and|or|but|so|because|when|if|to|of|for|with|"
+        r"that|the|a|an))+\s*$",
+        "",
+        base,
+    )
     base = base.rstrip(" .,;:-")
     if not base:
         base = "Watch this"
@@ -1413,11 +1450,50 @@ def upload_clip(access_token, clip_path, title, description, privacy):
     return video_id
 
 
+def probe_duration(path):
+    try:
+        output = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=nw=1:nk=1",
+                str(path),
+            ],
+            text=True,
+        ).strip()
+        return float(output)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        LOG.warning("Could not read duration with ffprobe for %s", path)
+        return 0.0
+
+
 def process_video(video, config, access_token):
     source_path = download_video(video)
 
-    if config.use_fast_fallback:
+    use_fast = config.use_fast_fallback
+    if not use_fast and config.long_video_seconds > 0:
+        duration = probe_duration(source_path)
+        if duration > config.long_video_seconds:
+            LOG.info(
+                "Source is %.1f min, over the %.0f min threshold. Using auto "
+                "captions instead of ClipsAI and WhisperX.",
+                duration / 60.0,
+                config.long_video_seconds / 60.0,
+            )
+            use_fast = True
+
+    if use_fast:
         selected, words = find_clips_from_captions(video, config)
+        if not words and not config.use_fast_fallback:
+            LOG.warning(
+                "Auto captions were unusable. Falling back to ClipsAI "
+                "and WhisperX."
+            )
+            selected, words = find_clips_with_clipsai(source_path, config)
     else:
         selected, words = find_clips_with_clipsai(source_path, config)
 

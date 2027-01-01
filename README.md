@@ -59,5 +59,7 @@ Open a run to see candidate scores and upload URLs. Review `uploads_log.csv` to 
 ## Notes
 
 - `MAX_CLIPS_PER_RUN` is hard capped at 2.
+- `USE_FAST_FALLBACK=1` forces YouTube auto captions instead of ClipsAI and WhisperX. Sources longer than 45 minutes switch to auto captions automatically to fit the job timeout. Change the threshold with `LONG_VIDEO_FAST_FALLBACK_MINUTES`, or set it to `0` to always use ClipsAI and WhisperX.
+- GitHub-hosted runners are datacenter IPs, so YouTube usually requires cookies for yt-dlp. Export `cookies.txt` from a logged-in browser session and store it as the `YT_COOKIES` secret. Without it, downloads fail with "Sign in to confirm you're not a bot".
 - YouTube's default API quota is 10,000 units per day. Each upload costs 1,600 units, so the default quota allows about 6 uploads per day.
 - New Google Cloud projects may have uploads restricted to private until the project passes YouTube's API audit.
