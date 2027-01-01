@@ -1,6 +1,27 @@
-# Add one YouTube channel ID per line.
-# Channel IDs start with UC and look like UCxxxxxxxxxxxxxxxxxxxxxx.
-# Blank lines and lines starting with # are ignored.
-#
-# Example:
-# UC1234567890abcdefghijkl
+# High-earning English Tech & AI YouTube Channels (1 ID per line, 24 chars)
+# Lex Fridman (@lexfridman) - Long-form AI, tech & science interviews
+UCSHZKyawb77ixDdsGog4iWA
+# Dwarkesh Patel (@DwarkeshPatel) - Frontier AI labs, founders & researchers
+UCXl4i9dYBrFOabk0xGmbkRA
+# All-In Podcast (@allin) - Tech, AI, startups & markets
+UCESLZhusAkFfsNsApnjF_Cg
+# Marques Brownlee / MKBHD (@mkbhd) - Consumer tech & AI reviews
+UCBJycsmduvYEL83R_U4JriQ
+# Linus Tech Tips (@LinusTechTips) - PC hardware, enterprise tech & AI builds
+UCXuqSBlHAE6Xw-yeJA0Tunw
+# Mrwhosetheboss (@Mrwhosetheboss) - Consumer tech & AI gadget deep-dives
+UCMiJRAwDNSNzuYeN2uWa0pA
+# Veritasium (@veritasium) - Science, engineering & AI explainers
+UCHnyfMqiRRG1u-2MsSQLbXA
+# Two Minute Papers (@TwoMinutePapers) - AI & ML research paper breakdowns
+UCbfYPyITQ-7l4upoX8nvctg
+# Fireship (@Fireship) - Fast-paced software engineering & AI news
+UCsBjURrPoezykLs9EqgamOA
+# Matt Wolfe (@mreflow) - Weekly AI news, tools & product demos
+UChpleBmo18P08aKCIgti38g
+# Matthew Berman (@matthew_berman) - Frontier AI models, agents & local LLMs
+UCawZsQWqfGSbCI5yjkdVkTA
+# AI Explained (@aiexplained-official) - Frontier model analysis & benchmarks
+UCNJ1Ymd5yFuUPtn21xtRbbw
+# The AI Daily Brief (@AIDailyBrief) - Daily AI news & business analysis
+UCKelCK4ZaO6HeEI1KQjqzWA
