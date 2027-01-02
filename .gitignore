@@ -1,4 +1,5 @@
 work/
+clip_queue/
 .env
 *.mp4
 *.vtt

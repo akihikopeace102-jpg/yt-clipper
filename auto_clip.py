@@ -48,7 +48,8 @@ YT_NS = "{http://www.youtube.com/xml/schemas/2015}"
 SHORTS_SUFFIX = " #shorts"
 TITLE_MAX_TOTAL = 100
 TITLE_BASE_LIMIT = TITLE_MAX_TOTAL - len(SHORTS_SUFFIX)
-MAX_CLIPS_CAP = 2
+DEFAULT_QUEUE_DIR = BASE_DIR / "clip_queue"
+QUEUE_VERSION = 1
 
 ALLOWED_PRIVACY = {"public", "unlisted", "private"}
 CAPTION_LANGS = "en.*,en"
@@ -301,7 +302,9 @@ class UploadLimitReached(RuntimeError):
 class Config:
     min_dur: float
     max_dur: float
-    max_clips: int
+    max_clips_per_source: int
+    max_queue_clips: int
+    run_time_budget_seconds: float
     use_fast_fallback: bool
     privacy: str
     cta_text: str
@@ -383,14 +386,20 @@ def load_config():
         LOG.warning("MAX_DUR must be greater than MIN_DUR. Using 58.")
         max_dur = max(58.0, min_dur + 1.0)
 
-    requested_clips = env_int("MAX_CLIPS_PER_RUN", 2)
-    max_clips = min(max(1, requested_clips), MAX_CLIPS_CAP)
-    if requested_clips > MAX_CLIPS_CAP:
-        LOG.warning(
-            "MAX_CLIPS_PER_RUN=%s requested. Capping at %s clips per run.",
-            requested_clips,
-            MAX_CLIPS_CAP,
-        )
+    max_clips_per_source = env_int("MAX_CLIPS_PER_SOURCE", 8)
+    if max_clips_per_source < 0:
+        LOG.warning("MAX_CLIPS_PER_SOURCE cannot be negative. Using 8.")
+        max_clips_per_source = 8
+
+    max_queue_clips = env_int("MAX_QUEUE_CLIPS", 16)
+    if max_queue_clips < 1:
+        LOG.warning("MAX_QUEUE_CLIPS must be at least 1. Using 16.")
+        max_queue_clips = 16
+
+    run_time_budget_minutes = env_float("RUN_TIME_BUDGET_MINUTES", 30.0)
+    if run_time_budget_minutes < 0:
+        LOG.warning("RUN_TIME_BUDGET_MINUTES cannot be negative. Using 30.")
+        run_time_budget_minutes = 30.0
 
     privacy = os.getenv("YT_PRIVACY", "public").strip().lower() or "public"
     if privacy not in ALLOWED_PRIVACY:
@@ -416,7 +425,9 @@ def load_config():
     return Config(
         min_dur=min_dur,
         max_dur=max_dur,
-        max_clips=max_clips,
+        max_clips_per_source=max_clips_per_source,
+        max_queue_clips=max_queue_clips,
+        run_time_budget_seconds=run_time_budget_minutes * 60.0,
         use_fast_fallback=env_flag("USE_FAST_FALLBACK"),
         privacy=privacy,
         cta_text=os.getenv("CTA_TEXT", "").strip(),
@@ -482,6 +493,80 @@ def append_upload_log(row, path=UPLOADS_LOG_FILE):
         if not has_content:
             writer.writeheader()
         writer.writerow(row)
+
+
+def utc_now_iso():
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def resolve_queue_dir():
+    value = os.getenv("CLIP_QUEUE_DIR", "").strip()
+    if value:
+        return Path(value).expanduser()
+    return DEFAULT_QUEUE_DIR
+
+
+def queue_entry_sort_key(entry):
+    try:
+        score = float(entry.get("score", 0.0))
+    except (TypeError, ValueError):
+        score = 0.0
+    return (
+        -score,
+        str(entry.get("queued_at_utc", "")),
+        str(entry.get("id", "")),
+    )
+
+
+def load_queue(queue_dir=None):
+    directory = queue_dir or resolve_queue_dir()
+    path = directory / "queue.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Could not read clip queue: %s" % exc) from exc
+    if isinstance(data, dict):
+        clips = data.get("clips", [])
+    else:
+        clips = data
+    if not isinstance(clips, list):
+        raise RuntimeError("queue.json must contain a clips list.")
+    entries = []
+    for item in clips:
+        if isinstance(item, dict) and item.get("file"):
+            entries.append(item)
+    return sorted(entries, key=queue_entry_sort_key)
+
+
+def save_queue(clips, queue_dir=None):
+    directory = queue_dir or resolve_queue_dir()
+    (directory / "clips").mkdir(parents=True, exist_ok=True)
+    ordered = sorted(clips, key=queue_entry_sort_key)
+    payload = {"version": QUEUE_VERSION, "clips": ordered}
+    path = directory / "queue.json"
+    temp_path = path.with_name(path.name + ".tmp")
+    try:
+        temp_path.write_text(
+            json.dumps(payload, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temp_path.replace(path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def queue_entry_path(entry, queue_dir):
+    return queue_dir / str(entry.get("file", ""))
 
 
 def upload_window_start_utc(now=None):
@@ -637,9 +722,9 @@ def fetch_channel_videos(channel_id, session):
     return []
 
 
-def discover_job(channels, processed):
+def discover_unseen_videos(channels, processed):
     processed_set = set(processed)
-    first_unseen = []
+    unseen = []
     seen_ids = set()
 
     with make_http_session() as session:
@@ -648,39 +733,37 @@ def discover_job(channels, processed):
             if not videos:
                 continue
 
-            unseen = next(
-                (
-                    video
-                    for video in videos
-                    if video.video_id not in processed_set
-                    and video.video_id not in seen_ids
-                ),
-                None,
-            )
-            if unseen is None:
+            channel_unseen = [
+                video
+                for video in videos
+                if video.video_id not in processed_set
+                and video.video_id not in seen_ids
+            ]
+            for video in channel_unseen:
+                seen_ids.add(video.video_id)
+                unseen.append(video)
+
+            if channel_unseen:
+                LOG.info(
+                    "Channel %s: %d unseen video(s), newest is %s (%s)",
+                    channel_id,
+                    len(channel_unseen),
+                    channel_unseen[0].video_id,
+                    channel_unseen[0].title,
+                )
+            else:
                 LOG.info("Channel %s: no unseen videos in the feed", channel_id)
-                continue
 
-            LOG.info(
-                "Channel %s: first unseen video is %s (%s)",
-                channel_id,
-                unseen.video_id,
-                unseen.title,
-            )
-            seen_ids.add(unseen.video_id)
-            first_unseen.append(unseen)
-
-    if not first_unseen:
-        return None
-
-    # Pick the freshest first unseen video across all configured channels.
-    job = max(first_unseen, key=lambda video: video.published_ts)
-    LOG.info(
-        "Selected source video %s from channel %s",
-        job.video_id,
-        job.channel_id or "unknown",
-    )
-    return job
+    # Freshest first so new uploads are clipped before older backlog.
+    unseen.sort(key=lambda video: video.published_ts, reverse=True)
+    if unseen:
+        LOG.info(
+            "Discovered %d unseen source video(s). Newest is %s from %s.",
+            len(unseen),
+            unseen[0].video_id,
+            unseen[0].channel_id or "unknown",
+        )
+    return unseen
 
 
 def extract_video_id(url):
@@ -1225,7 +1308,7 @@ def select_top_candidates(candidates, limit, min_score=0.0):
         if any(overlap_ratio(candidate, chosen) > 0.2 for chosen in selected):
             continue
         selected.append(candidate)
-        if len(selected) >= limit:
+        if limit and len(selected) >= limit:
             break
     return selected
 
@@ -1303,7 +1386,7 @@ def find_clips_with_clipsai(video_path, config):
         len(candidates),
     )
     selected = select_top_candidates(
-        candidates, config.max_clips, config.min_clip_score
+        candidates, config.max_clips_per_source, config.min_clip_score
     )
     log_candidate_scores(candidates, selected)
     return selected, words
@@ -1363,7 +1446,7 @@ def find_clips_from_captions(video, config):
     candidates = build_caption_candidates(words, config)
     LOG.info("Built %d candidate clip(s) from captions.", len(candidates))
     selected = select_top_candidates(
-        candidates, config.max_clips, config.min_clip_score
+        candidates, config.max_clips_per_source, config.min_clip_score
     )
     log_candidate_scores(candidates, selected)
     return selected, words
@@ -1803,9 +1886,7 @@ def probe_duration(path):
         return 0.0
 
 
-def process_video(video, config, access_token):
-    source_path = download_video(video)
-
+def collect_source_candidates(video, source_path, config):
     use_fast = config.use_fast_fallback
     if not use_fast and config.long_video_seconds > 0:
         duration = probe_duration(source_path)
@@ -1828,6 +1909,12 @@ def process_video(video, config, access_token):
             selected, words = find_clips_with_clipsai(source_path, config)
     else:
         selected, words = find_clips_with_clipsai(source_path, config)
+    return selected, words
+
+
+def queue_clips_for_video(video, config, queue, queue_dir):
+    source_path = download_video(video)
+    selected, words = collect_source_candidates(video, source_path, config)
 
     if not selected:
         LOG.info(
@@ -1836,31 +1923,122 @@ def process_video(video, config, access_token):
         )
         return 0
 
+    clips_dir = queue_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    queued_at = utc_now_iso()
+    staged = []
+
+    try:
+        for clip_index, candidate in enumerate(selected, start=1):
+            window_words = words_in_window(words, candidate.start, candidate.end)
+            rendered_path = cut_clip(
+                source_path,
+                video.video_id,
+                clip_index,
+                candidate.start,
+                candidate.end,
+                window_words,
+            )
+
+            hook_line = extract_hook_line(candidate.transcript)
+            title = build_title(hook_line)
+            description = build_description(
+                candidate, hook_line, video, config
+            )
+            clip_id = "%s_%06d" % (
+                video.video_id,
+                int(round(candidate.start * 100)),
+            )
+            dest_path = clips_dir / ("%s.mp4" % clip_id)
+            shutil.move(str(rendered_path), str(dest_path))
+            entry = {
+                "id": clip_id,
+                "file": "clips/%s.mp4" % clip_id,
+                "source_video_id": video.video_id,
+                "channel_id": video.channel_id or "unknown",
+                "clip_index": clip_index,
+                "score": round(candidate.score, 4),
+                "duration_seconds": round(candidate.duration, 3),
+                "start_seconds": round(candidate.start, 3),
+                "end_seconds": round(candidate.end, 3),
+                "title": title,
+                "hook_line": hook_line,
+                "description": description,
+                "queued_at_utc": queued_at,
+            }
+            staged.append((dest_path, entry))
+            LOG.info(
+                "Queued clip %d/%d for %s: score=%.2f duration=%.2fs title=%r",
+                clip_index,
+                len(selected),
+                video.video_id,
+                candidate.score,
+                candidate.duration,
+                title,
+            )
+    except Exception:
+        for dest_path, _ in staged:
+            try:
+                dest_path.unlink()
+            except OSError:
+                pass
+        raise
+
+    staged_paths = {dest_path for dest_path, _ in staged}
+    removed_paths = []
+    for entry in list(queue):
+        if entry.get("source_video_id") == video.video_id:
+            removed_paths.append(queue_entry_path(entry, queue_dir))
+            queue.remove(entry)
+    queue.extend(entry for _, entry in staged)
+    queue.sort(key=queue_entry_sort_key)
+    save_queue(queue, queue_dir)
+    for path in removed_paths:
+        if path in staged_paths:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return len(staged)
+
+
+def drain_upload_queue(config, queue, queue_dir):
     uploaded = 0
-    for clip_index, candidate in enumerate(selected, start=1):
-        window_words = words_in_window(words, candidate.start, candidate.end)
-        clip_path = cut_clip(
-            source_path,
-            video.video_id,
-            clip_index,
-            candidate.start,
-            candidate.end,
-            window_words,
-        )
+    if not queue:
+        return 0
+    queue.sort(key=queue_entry_sort_key)
+    access_token = None
 
-        hook_line = extract_hook_line(candidate.transcript)
-        title = build_title(hook_line)
-        description = build_description(candidate, hook_line, video, config)
+    while queue:
+        if config.daily_upload_limit > 0:
+            used = count_uploads_since(upload_window_start_utc())
+            if used >= config.daily_upload_limit:
+                LOG.info(
+                    "Upload cap reached: %d upload(s) in the last 24h "
+                    "(DAILY_UPLOAD_LIMIT=%d). %d clip(s) stay queued.",
+                    used,
+                    config.daily_upload_limit,
+                    len(queue),
+                )
+                break
 
-        LOG.info(
-            "Uploading clip %d/%d for %s: score=%.2f duration=%.2fs title=%r",
-            clip_index,
-            len(selected),
-            video.video_id,
-            candidate.score,
-            candidate.duration,
-            title,
-        )
+        entry = queue[0]
+        clip_path = queue_entry_path(entry, queue_dir)
+        if not clip_path.is_file() or clip_path.stat().st_size == 0:
+            LOG.warning(
+                "Queued clip is missing on disk: %s. Dropping it from the queue.",
+                clip_path,
+            )
+            queue.pop(0)
+            save_queue(queue, queue_dir)
+            continue
+
+        if access_token is None:
+            access_token = get_access_token()
+
+        title = str(entry.get("title") or "Watch this #shorts")
+        description = str(entry.get("description") or "")
         try:
             youtube_id = upload_clip(
                 access_token,
@@ -1869,51 +2047,68 @@ def process_video(video, config, access_token):
                 description,
                 config.privacy,
             )
-        except UploadLimitReached:
-            if uploaded == 0:
-                raise
+        except UploadLimitReached as exc:
             LOG.warning(
-                "Upload limit reached during %s after %d clip(s). "
-                "Keeping the partial uploads and marking the source processed.",
-                video.video_id,
-                uploaded,
+                "YouTube upload cap reached. %d clip(s) stay queued: %s",
+                len(queue),
+                exc,
             )
             break
+        except Exception:
+            LOG.exception(
+                "Upload failed for queued clip %s. Keeping it queued for a later run.",
+                entry.get("id"),
+            )
+            break
+
         short_url = (
             "https://www.youtube.com/shorts/%s" % youtube_id
             if youtube_id
             else ""
         )
+        try:
+            score_value = float(entry.get("score", 0.0))
+        except (TypeError, ValueError):
+            score_value = 0.0
+        try:
+            duration_value = float(entry.get("duration_seconds", 0.0))
+        except (TypeError, ValueError):
+            duration_value = 0.0
 
-        log_row = {
-            "timestamp_utc": datetime.now(timezone.utc)
-            .isoformat(timespec="seconds")
-            .replace("+00:00", "Z"),
-            "source_video_id": video.video_id,
-            "channel_id": video.channel_id or "unknown",
-            "clip_index": str(clip_index),
-            "clip_score": "%.4f" % candidate.score,
-            "duration_seconds": "%.3f" % candidate.duration,
+        row = {
+            "timestamp_utc": utc_now_iso(),
+            "source_video_id": str(entry.get("source_video_id", "")),
+            "channel_id": str(entry.get("channel_id", "unknown")),
+            "clip_index": str(entry.get("clip_index", "")),
+            "clip_score": "%.4f" % score_value,
+            "duration_seconds": "%.3f" % duration_value,
             "uploaded_short_url": short_url,
             "title": title,
-            "hook_line": hook_line,
+            "hook_line": str(entry.get("hook_line", "")),
         }
         try:
-            append_upload_log(log_row)
+            append_upload_log(row)
         except OSError:
             LOG.exception("Uploaded clip but could not append uploads_log.csv")
 
+        queue.pop(0)
+        save_queue(queue, queue_dir)
+        try:
+            clip_path.unlink()
+        except OSError:
+            LOG.warning("Could not delete uploaded clip file %s", clip_path)
+
         uploaded += 1
         LOG.info(
-            "Uploaded clip %d/%d: %s",
-            clip_index,
-            len(selected),
+            "Uploaded queued clip %s: %s",
+            entry.get("id"),
             short_url or "(no video ID returned)",
         )
     return uploaded
 
 
 def main():
+    started = time.monotonic()
     try:
         config = load_config()
     except ValueError as exc:
@@ -1921,80 +2116,122 @@ def main():
         return 1
 
     LOG.info(
-        "Starting run: max_clips=%d duration=%.1f-%.1fs fallback=%s privacy=%s",
-        config.max_clips,
+        "Starting run: duration=%.1f-%.1fs per_source=%s queue_max=%d "
+        "time_budget=%.0fmin fallback=%s privacy=%s",
         config.min_dur,
         config.max_dur,
+        config.max_clips_per_source or "unlimited",
+        config.max_queue_clips,
+        config.run_time_budget_seconds / 60.0,
         config.use_fast_fallback,
         config.privacy,
     )
 
+    failed = False
     try:
-        if config.daily_upload_limit > 0:
-            window_start = upload_window_start_utc()
-            used = count_uploads_since(window_start)
-            if used >= config.daily_upload_limit:
-                LOG.warning(
-                    "Upload cap reached: %d upload(s) in the last 24h since %s "
-                    "(DAILY_UPLOAD_LIMIT=%d). Skipping this run.",
-                    used,
-                    window_start.isoformat().replace("+00:00", "Z"),
-                    config.daily_upload_limit,
-                )
-                return 0
-        reset_work_dir()
+        queue_dir = resolve_queue_dir()
+        (queue_dir / "clips").mkdir(parents=True, exist_ok=True)
+        queue = load_queue(queue_dir)
+        LOG.info("Clip queue has %d clip(s) at %s.", len(queue), queue_dir)
+
+        uploaded = 0
+        if queue:
+            try:
+                uploaded += drain_upload_queue(config, queue, queue_dir)
+            except Exception:
+                LOG.exception("Upload phase failed. Continuing with clipping.")
+
         processed = load_processed()
         processed_set = set(processed)
         target_url = os.getenv("TARGET_URL", "").strip()
 
         if target_url:
             LOG.info("Manual target URL: %s", target_url)
-            job = resolve_target_video(target_url)
-            if job.video_id in processed_set:
+            video = resolve_target_video(target_url)
+            if video.video_id in processed_set:
                 LOG.info(
-                    "Target video %s is already in processed.json. Nothing to do.",
-                    job.video_id,
+                    "Target video %s is already in processed.json. Nothing to clip.",
+                    video.video_id,
                 )
-                return 0
+                sources = []
+            else:
+                sources = [video]
         else:
             channels = load_channels()
             if not channels:
                 LOG.warning("No channels configured in channels.txt.")
-                return 0
-            job = discover_job(channels, processed)
-            if job is None:
-                LOG.info("No unseen videos to process.")
-                return 0
+                sources = []
+            else:
+                sources = discover_unseen_videos(channels, processed_set)
 
-        access_token = get_access_token()
+        clipped_sources = 0
+        queued = 0
+        consecutive_failures = 0
+        for video in sources:
+            if len(queue) >= config.max_queue_clips:
+                LOG.info(
+                    "Clip queue is full (%d/%d). Pausing clipping until uploads free space.",
+                    len(queue),
+                    config.max_queue_clips,
+                )
+                break
+            if (
+                config.run_time_budget_seconds > 0
+                and time.monotonic() - started >= config.run_time_budget_seconds
+            ):
+                LOG.info(
+                    "Run time budget reached. Pausing clipping until the next run."
+                )
+                break
 
-        LOG.info("Processing %s: %s", job.video_id, job.title)
-        try:
-            uploaded = process_video(job, config, access_token)
-        except UploadLimitReached as exc:
-            LOG.warning(
-                "Upload cap reached for %s before any upload. "
-                "It was not marked as processed: %s",
-                job.video_id,
-                exc,
+            LOG.info("Processing source %s: %s", video.video_id, video.title)
+            reset_work_dir()
+            try:
+                added = queue_clips_for_video(video, config, queue, queue_dir)
+            except Exception:
+                LOG.exception(
+                    "Processing failed for %s. It was not marked as processed.",
+                    video.video_id,
+                )
+                failed = True
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    LOG.error(
+                        "Stopping clipping after %d consecutive source failures.",
+                        consecutive_failures,
+                    )
+                    break
+                continue
+            finally:
+                cleanup_work_dir()
+
+            consecutive_failures = 0
+            processed.append(video.video_id)
+            processed_set.add(video.video_id)
+            save_processed(processed)
+            clipped_sources += 1
+            queued += added
+            LOG.info(
+                "Marked %s as processed after queueing %d clip(s).",
+                video.video_id,
+                added,
             )
-            return 0
-        except Exception:
-            LOG.exception(
-                "Processing failed for %s. It was not marked as processed.",
-                job.video_id,
-            )
-            return 1
 
-        processed.append(job.video_id)
-        save_processed(processed)
+        if queue:
+            try:
+                uploaded += drain_upload_queue(config, queue, queue_dir)
+            except Exception:
+                LOG.exception("Upload phase failed after clipping.")
+
         LOG.info(
-            "Marked %s as processed after uploading %d clip(s).",
-            job.video_id,
+            "Run summary: clipped %d source(s), queued %d new clip(s), "
+            "uploaded %d clip(s), %d clip(s) left queued.",
+            clipped_sources,
+            queued,
             uploaded,
+            len(queue),
         )
-        LOG.info("Run completed successfully.")
-        return 0
+        return 1 if failed else 0
     except Exception:
         LOG.exception("Pipeline stopped with an error.")
         return 1

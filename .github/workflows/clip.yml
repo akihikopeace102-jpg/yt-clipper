@@ -27,6 +27,8 @@ jobs:
   clip:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CLIP_QUEUE_DIR: ${{ runner.temp }}/clip_queue
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -67,13 +69,38 @@ jobs:
             printf '%s\n' "$YT_COOKIES" > /tmp/cookies.txt
           fi
 
+      - name: Restore clip queue
+        run: |
+          mkdir -p "$CLIP_QUEUE_DIR/clips"
+          if git fetch --depth=1 origin clip-queue 2>/dev/null; then
+            git archive FETCH_HEAD | tar -x -C "$CLIP_QUEUE_DIR"
+            echo "Restored clip queue from clip-queue branch."
+          else
+            set +e
+            refs="$(git ls-remote --heads origin clip-queue 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+              echo "Could not check clip-queue branch: $refs" >&2
+              exit 1
+            fi
+            if [ -n "$refs" ]; then
+              echo "clip-queue exists but fetch failed. Stopping to avoid overwriting the queue." >&2
+              exit 1
+            fi
+            echo "No clip-queue branch yet. Starting with an empty queue."
+          fi
+
       - name: Run clip pipeline
+        id: clip
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           YT_PRIVACY: public
-          MAX_CLIPS_PER_RUN: "2"
+          MAX_CLIPS_PER_SOURCE: "8"
+          MAX_QUEUE_CLIPS: "16"
+          RUN_TIME_BUDGET_MINUTES: "30"
           MIN_CLIP_SCORE: "6.5"
           DAILY_UPLOAD_LIMIT: "10"
           YT_COOKIES_FILE: /tmp/cookies.txt
@@ -82,6 +109,27 @@ jobs:
           CTA_TEXT: ${{ secrets.CTA_TEXT || vars.CTA_TEXT }}
           AFFILIATE_URL: ${{ secrets.AFFILIATE_URL || vars.AFFILIATE_URL }}
         run: python auto_clip.py
+
+      - name: Save clip queue
+        if: always() && steps.clip.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$CLIP_QUEUE_DIR/clips"
+          STAGE="$(mktemp -d)"
+          cp -a "$CLIP_QUEUE_DIR/." "$STAGE/"
+          cd "$STAGE"
+          git init -q
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin clip-queue 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan clip-queue
+          git add -A
+          git commit -q --allow-empty -m "Update clip queue"
+          git push -q --force origin HEAD:clip-queue
+          echo "Saved clip queue to clip-queue branch."
 
       - name: Commit processed state and upload log
         if: always()
