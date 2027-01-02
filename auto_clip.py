@@ -2144,8 +2144,24 @@ def main():
         processed = load_processed()
         processed_set = set(processed)
         target_url = os.getenv("TARGET_URL", "").strip()
+        sources = []
 
-        if target_url:
+        queue_full = len(queue) >= config.max_queue_clips
+        budget_spent = (
+            config.run_time_budget_seconds > 0
+            and time.monotonic() - started >= config.run_time_budget_seconds
+        )
+        if queue_full:
+            LOG.info(
+                "Clip queue is full (%d/%d). Skipping discovery and clipping this run.",
+                len(queue),
+                config.max_queue_clips,
+            )
+        elif budget_spent:
+            LOG.info(
+                "Run time budget reached. Skipping discovery and clipping this run."
+            )
+        elif target_url:
             LOG.info("Manual target URL: %s", target_url)
             video = resolve_target_video(target_url)
             if video.video_id in processed_set:
@@ -2153,14 +2169,12 @@ def main():
                     "Target video %s is already in processed.json. Nothing to clip.",
                     video.video_id,
                 )
-                sources = []
             else:
                 sources = [video]
         else:
             channels = load_channels()
             if not channels:
                 LOG.warning("No channels configured in channels.txt.")
-                sources = []
             else:
                 sources = discover_unseen_videos(channels, processed_set)
 
