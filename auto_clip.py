@@ -2231,7 +2231,14 @@ def main():
             uploaded,
             len(queue),
         )
-        return 1 if failed else 0
+        if failed and clipped_sources == 0 and uploaded == 0:
+            return 1
+        if failed:
+            LOG.warning(
+                "Some source videos failed this run but other work succeeded. "
+                "Failed sources stay unprocessed and will be retried."
+            )
+        return 0
     except Exception:
         LOG.exception("Pipeline stopped with an error.")
         return 1
