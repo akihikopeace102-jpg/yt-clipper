@@ -1,27 +1,64 @@
-# High-earning English Tech & AI YouTube Channels (1 ID per line, 24 chars)
-# Lex Fridman (@lexfridman) - Long-form AI, tech & science interviews
-UCSHZKyawb77ixDdsGog4iWA
-# Dwarkesh Patel (@DwarkeshPatel) - Frontier AI labs, founders & researchers
-UCXl4i9dYBrFOabk0xGmbkRA
-# All-In Podcast (@allin) - Tech, AI, startups & markets
-UCESLZhusAkFfsNsApnjF_Cg
-# Marques Brownlee / MKBHD (@mkbhd) - Consumer tech & AI reviews
-UCBJycsmduvYEL83R_U4JriQ
-# Linus Tech Tips (@LinusTechTips) - PC hardware, enterprise tech & AI builds
-UCXuqSBlHAE6Xw-yeJA0Tunw
-# Mrwhosetheboss (@Mrwhosetheboss) - Consumer tech & AI gadget deep-dives
-UCMiJRAwDNSNzuYeN2uWa0pA
-# Veritasium (@veritasium) - Science, engineering & AI explainers
-UCHnyfMqiRRG1u-2MsSQLbXA
-# Two Minute Papers (@TwoMinutePapers) - AI & ML research paper breakdowns
-UCbfYPyITQ-7l4upoX8nvctg
-# Fireship (@Fireship) - Fast-paced software engineering & AI news
-UCsBjURrPoezykLs9EqgamOA
-# Matt Wolfe (@mreflow) - Weekly AI news, tools & product demos
-UChpleBmo18P08aKCIgti38g
-# Matthew Berman (@matthew_berman) - Frontier AI models, agents & local LLMs
-UCawZsQWqfGSbCI5yjkdVkTA
-# AI Explained (@aiexplained-official) - Frontier model analysis & benchmarks
-UCNJ1Ymd5yFuUPtn21xtRbbw
-# The AI Daily Brief (@AIDailyBrief) - Daily AI news & business analysis
-UCKelCK4ZaO6HeEI1KQjqzWA
+# Fresh English Tech + Science channels (1 ID per line, 24 chars)
+# Verified live via RSS on 2027-01-02. Mix of podcasts, interviews and explainers.
+# Tech & AI
+# Machine Learning Street Talk (@MachineLearningStreetTalk) - Long-form AI research interviews
+UCMLtBahI5DMrt0NPvDSoIRQ
+# Hard Fork (@hardfork) - Weekly tech news and interviews from NYT
+UCZcR2SVWaGWNlMqPxvQS3vw
+# Big Technology Podcast (@BigTechnologyPodcast) - Tech industry interviews and analysis
+UCaKiCexVhZ459j9sZ2e7XdQ
+# The Verge (@TheVerge) - Consumer tech news, reviews and documentaries
+UCddiUEpeqJcYeBxX1IVBKvQ
+# Gamers Nexus (@GamersNexus) - PC hardware reviews, benchmarks and industry reporting
+UChIs72whgZI9w6d6FhwGGHA
+# Latent Space (@LatentSpacePod) - AI engineering interviews and breakdowns
+UCxBcwypKK-W3GHd_RZ9FZrQ
+# Louis Rossmann (@rossmanngroup) - Right to repair and consumer tech commentary
+UCl2mFZoRqjw_ELax4Yisf6w
+# JerryRigEverything (@JerryRigEverything) - Smartphone and gadget durability tests
+UCWFKCr40YwOZQx8FHU_ZqqQ
+# Y Combinator (@ycombinator) - Startup engineering, founders and tech talks
+UCcefcZRL2oaA_uBNeo5UOWg
+# 20VC (@20VC) - Tech and VC interviews with founders and investors
+UCf0PBRjhf0rF8fWBIxTuoWA
+# a16z (@a16z) - Tech, AI and startup talks and podcasts
+UC9cn0TuPq4dnbTY-CBsm8XA
+# No Priors (@NoPriorsPodcast) - AI founders and researchers in conversation
+UCSI7h9hydQ40K5MJHnCrQvw
+# Acquired (@AcquiredFM) - Long-form tech company histories and business breakdowns
+UCyFqFYfTW2VoIQKylJ04Rtw
+# LiveOverflow (@LiveOverflow) - Security research, reverse engineering and CTF
+UClcE-kVhqyiHCcjYwcpfj9w
+# Dave's Garage (@davesgarage) - Programming, retro computing and Microsoft history
+UCNzszbnvQeFzObW0ghk0Ckw
+# Science
+# Sabine Hossenfelder (@SabineHossenfelder) - Physics news and science commentary
+UC1yNl2E66ZzKApQdRuTQ4tw
+# Anton Petrov (@WhatDaMath) - Space and science news explainers
+UCciQ8wFcVoIIMi-lfu8-cjQ
+# SciShow (@SciShow) - Short and long-form science explainers
+UCZYTClx2T1of7BRZ86-8fow
+# Scott Manley (@scottmanley) - Spaceflight, rockets and astronomy analysis
+UCxzC4EngIsMrPmbm6Nxvb-A
+# Cleo Abram (@CleoAbram) - Optimistic tech and science explainers
+UC415bOPUcGSamy543abLmRA
+# Numberphile (@numberphile) - Math stories and interviews with mathematicians
+UCoxcjq-8xIDTYp3uz647V5A
+# PBS Space Time (@pbsspacetime) - Astrophysics and theoretical physics explainers
+UC7_gcs09iThXybpVgjHZ_7g
+# StarTalk (@StarTalk) - Science and space conversations with Neil deGrasse Tyson
+UCqoAEDirJPjEUFcF2FklnBA
+# Dr. Becky (@DrBecky) - Astrophysics news and deep space explainers
+UCYNbYGl89UUowy8oXkipC-Q
+# Kyle Hill (@KyleHill) - Physics, radiation and science storytelling
+UCFbtcTaMFnOAP0pFO1L8hVw
+# Mark Rober (@MarkRober) - Engineering and science challenges
+UCY1kMZp36IQSyNx_9h4mpCg
+# Real Engineering (@RealEngineering) - Engineering breakdowns of technology
+UCR1IuLEqb6UEA_zQ81kwXfg
+# Everyday Astronaut (@EverydayAstronaut) - SpaceX and rocket engineering analysis
+UC6uKrU_WqJ1R2HMTY3LIx5Q
+# Quanta Magazine (@QuantaScienceChannel) - Math, physics and biology explainers
+UCTpmmkp1E4nmZqWPS-dl5bg
+# 3Blue1Brown (@3blue1brown) - Visual math explainers
+UCYO_jab_esuFRV4b17AJtAw

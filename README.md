@@ -41,7 +41,7 @@ Optional values:
 
 ## 4. Choose channels
 
-Add one channel ID per line in `channels.txt`. Channel IDs start with `UC`. Blank lines and lines starting with `#` are ignored.
+Add one channel ID per line in `channels.txt`. Channel IDs start with `UC`. Blank lines and lines starting with `#` are ignored. Discovery reads the channel's long-form `UULF` playlist feed first and falls back to the `channel_id` feed when that feed is unavailable. Shorts in the fallback feed are skipped so only long-form uploads become clipping sources.
 
 `processed.json` and `uploads_log.csv` are updated and committed by the workflow. Do not edit them during a run.
 

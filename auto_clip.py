@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -575,6 +576,11 @@ def parse_feed(content):
                 url = href
                 break
 
+        # The channel_id fallback feed also lists Shorts and live items.
+        # Only long-form uploads from the UULF feed are clipping sources.
+        if "/shorts/" in url:
+            continue
+
         published_node = entry.find("%spublished" % ATOM_NS)
         published_ts = parse_rss_timestamp(
             published_node.text if published_node is not None else ""
@@ -598,15 +604,24 @@ def make_http_session():
 
 def fetch_channel_videos(channel_id, session):
     for url in feed_urls(channel_id):
-        try:
-            response = session.get(url, timeout=30)
-            response.raise_for_status()
-        except requests.RequestException as exc:
+        response = None
+        last_error = None
+        for attempt in range(2):
+            try:
+                response = session.get(url, timeout=30)
+                response.raise_for_status()
+                break
+            except requests.RequestException as exc:
+                response = None
+                last_error = exc
+                if attempt == 0:
+                    time.sleep(2.0)
+        if response is None:
             LOG.warning(
                 "Feed request failed for %s at %s: %s",
                 channel_id,
                 url,
-                exc,
+                last_error,
             )
             continue
 
