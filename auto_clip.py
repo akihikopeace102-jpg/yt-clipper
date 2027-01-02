@@ -28,6 +28,11 @@ from xml.etree import ElementTree
 
 import requests
 
+try:
+    import cv2  # type: ignore
+except Exception:
+    cv2 = None
+
 BASE_DIR = Path(__file__).resolve().parent
 CHANNELS_FILE = BASE_DIR / "channels.txt"
 PROCESSED_FILE = BASE_DIR / "processed.json"
@@ -46,10 +51,21 @@ ATOM_NS = "{http://www.w3.org/2005/Atom}"
 YT_NS = "{http://www.youtube.com/xml/schemas/2015}"
 
 SHORTS_SUFFIX = " #shorts"
-TITLE_MAX_TOTAL = 100
-TITLE_BASE_LIMIT = TITLE_MAX_TOTAL - len(SHORTS_SUFFIX)
+TITLE_MAX_TOTAL = 70
+TITLE_BASE_LIMIT = TITLE_MAX_TOTAL - len(SHORTS_SUFFIX) - 1
 DEFAULT_QUEUE_DIR = BASE_DIR / "clip_queue"
 QUEUE_VERSION = 1
+
+MAX_PAUSE_GAP = 0.20
+PAUSE_CUT_THRESHOLD = 0.40
+SEGMENT_PAD = 0.08
+MIN_SEGMENT_DURATION = 0.05
+CAPTION_MAX_WORDS = 3
+CAPTION_MAX_CHARS = 18
+CAPTION_MAX_DURATION = 1.6
+TARGET_MIN_DURATION = 20.0
+TARGET_MAX_DURATION = 35.0
+LONG_DURATION_CUTOFF = 45.0
 
 ALLOWED_PRIVACY = {"public", "unlisted", "private"}
 CAPTION_LANGS = "en.*,en"
@@ -64,6 +80,7 @@ UPLOAD_LOG_FIELDS = [
     "uploaded_short_url",
     "title",
     "hook_line",
+    "hook_reason",
 ]
 
 USER_AGENT = (
@@ -258,6 +275,71 @@ LEADING_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
+HOOK_TRIGGER_PATTERN = (
+    r"(?:here'?s where|here'?s why|here'?s how|here'?s what|"
+    r"here'?s the thing|here'?s the crazy|where it gets|"
+    r"the crazy thing|the thing is|the secret|the truth|the reason|"
+    r"the problem is|the catch|the kicker|the answer is|"
+    r"turns? out|it turns out|you won'?t believe|wait until|wait for it|"
+    r"what nobody (?:tells|talks about|knows)|"
+    r"nobody (?:tells|talks about|knows)|no one (?:tells|talks about|knows)|"
+    r"what nobody tells you|nobody tells you|"
+    r"imagine|picture this|what if|suppose|one day|true story|"
+    r"this (?:guy|woman|man|person|company|thing)|so this|"
+    r"actually works|changed everything|blew my mind|mind[- ]blowing|"
+    r"first (?:ever|time)|did you know|have you ever|"
+    r"what happens next|what happened next|plot twist|little did|"
+    r"nobody expected|for (?:decades|centuries)|"
+    r"the (?:craziest|weirdest|strangest|wildest|insane|biggest|"
+    r"smallest|fastest|slowest|hottest|coldest|most powerful|"
+    r"most dangerous|most expensive))"
+)
+HOOK_TRIGGER_RE = re.compile(
+    r"\b" + HOOK_TRIGGER_PATTERN + r"\b", re.IGNORECASE
+)
+HOOK_START_RE = re.compile(
+    r"^" + HOOK_TRIGGER_PATTERN + r"\b", re.IGNORECASE
+)
+FILLER_WORD_RE = re.compile(
+    r"^(?:um+|uh+|uhh+|erm+|er+|ah+|ahh+|hmm+|mm+|mmm+|mhm+|"
+    r"uh-huh|huh|eh)$",
+    re.IGNORECASE,
+)
+FILLER_REMOVAL_RE = re.compile(
+    r"(?i)(?:,\s*)?(?<!\w)(?:um+|uh+|uhh+|erm+|hmm+|mm+|mmm+|mhm+)"
+    r"(?!\w)(?:\s*,)?"
+)
+SETUP_PREFIX_RE = re.compile(
+    r"^(?:(?:um+|uh+|uhh+|erm+|er+|ah+|ahh+|hmm+|mm+|mmm+|mhm+|"
+    r"so|and|but|well|now|okay|ok|anyway|basically|honestly|"
+    r"right|alright|yeah|yes|"
+    r"(?:hey|hi|hello|yo)(?: guys| everyone| everybody| folks)?|"
+    r"welcome back(?: to (?:the )?(?:channel|show|podcast|video))?|"
+    r"welcome to (?:the )?(?:channel|show|podcast|video)|"
+    r"good (?:morning|afternoon|evening)(?: everyone| guys| everybody)?|"
+    r"thanks(?: so much)? for (?:watching|joining|being here)|"
+    r"before we (?:get|got) started|"
+    r"let'?s (?:get started|get into it|begin|dive in)|"
+    r"today we(?:'?re| are) (?:going to|gonna|talking about|talk about)|"
+    r"in (?:today'?s|this) (?:video|episode)|"
+    r"quick (?:question|announcement))(?: |$))+"
+)
+TENSION_CUE_RE = re.compile(
+    r"\b(?:but|until|then|suddenly|so|because|however|instead|actually|"
+    r"wait|next thing|what happened|and then|the problem|the reason|"
+    r"which means|that means|as a result|turns out|here'?s)\b",
+    re.IGNORECASE,
+)
+TITLE_TRAILING_DROP_RE = re.compile(
+    r"(?i)\s+(?:and|or|but|so|because|when|if|to|of|for|with|"
+    r"that|the|a|an|in|on|at|as|like|than|while|which|who|whose|"
+    r"where|how|why|what|is|are|was|were|will|would|could|should|"
+    r"can|may|might|must|not|there'?s|that'?s|it'?s|i'?m|you'?re|"
+    r"we'?re|they'?re|"
+    r"he'?s|she'?s|this is|and then|into|about|from|by|during|over|"
+    r"under|between|after|before|without|within|through)\s*$"
+)
+
 STOPWORDS = frozenset(
     """
     a about above actually after again against all almost along already also
@@ -312,6 +394,8 @@ class Config:
     long_video_seconds: float
     min_clip_score: float
     daily_upload_limit: int
+    face_tracking: bool
+    tighten_pacing: bool
 
 
 @dataclass
@@ -328,6 +412,16 @@ class TimedWord:
     start: float
     end: float
     text: str
+
+
+@dataclass
+class PacingTimeline:
+    segments: list
+    words: list
+    duration: float
+    removed_fillers: int = 0
+    removed_pauses: int = 0
+    tightened: bool = False
 
 
 @dataclass
@@ -372,8 +466,16 @@ def env_int(name, default):
         return default
 
 
-def env_flag(name):
-    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+def env_flag(name, default=False):
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    LOG.warning("Invalid %s=%r, using %s", name, raw, default)
+    return default
 
 
 def load_config():
@@ -435,6 +537,8 @@ def load_config():
         long_video_seconds=long_video_minutes * 60.0,
         min_clip_score=min_clip_score,
         daily_upload_limit=daily_upload_limit,
+        face_tracking=env_flag("FACE_TRACKING", True),
+        tighten_pacing=env_flag("TIGHTEN_PACING", True),
     )
 
 
@@ -483,7 +587,47 @@ def save_processed(processed, path=PROCESSED_FILE):
 
 
 def append_upload_log(row, path=UPLOADS_LOG_FILE):
-    has_content = path.exists() and path.stat().st_size > 0
+    existing_rows = []
+    old_fields = None
+    if path.exists() and path.stat().st_size > 0:
+        try:
+            with path.open(newline="", encoding="utf-8") as handle:
+                reader = csv.DictReader(handle)
+                old_fields = reader.fieldnames or []
+                existing_rows = list(reader)
+        except OSError:
+            old_fields = []
+            existing_rows = []
+
+    if old_fields and list(old_fields) != UPLOAD_LOG_FIELDS:
+        temp_path = path.with_name(path.name + ".tmp")
+        try:
+            with temp_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=UPLOAD_LOG_FIELDS,
+                    lineterminator="\n",
+                    extrasaction="ignore",
+                )
+                writer.writeheader()
+                for old_row in existing_rows:
+                    writer.writerow(
+                        {
+                            field: old_row.get(field) or ""
+                            for field in UPLOAD_LOG_FIELDS
+                        }
+                    )
+            temp_path.replace(path)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+        has_content = True
+    else:
+        has_content = bool(old_fields)
+
     with path.open("a", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
             handle,
@@ -1124,19 +1268,185 @@ def ends_sentence(text):
     return bool(stripped) and stripped[-1] in ".!?\u3002\uff01\uff1f\u2026"
 
 
+def strip_token_punct(text):
+    cleaned = str(text or "").replace("\u2019", "'")
+    return re.sub(r"^[^\w']+|[^\w']+$", "", cleaned, flags=re.UNICODE)
+
+
+def setup_tokens_text(words):
+    tokens = []
+    for word in words:
+        token = strip_token_punct(word.text).lower()
+        if token:
+            tokens.append(token)
+    return " ".join(tokens), tokens
+
+
+def leading_setup_word_count(words, max_seconds=None):
+    if len(words) < 2:
+        return 0
+    tokens_text, tokens = setup_tokens_text(words[:16])
+    if not tokens:
+        return 0
+    match = SETUP_PREFIX_RE.match(tokens_text)
+    if not match:
+        return 0
+    consumed_tokens = len(match.group(0).split())
+    if consumed_tokens <= 0 or consumed_tokens >= len(tokens):
+        return 0
+    seen = 0
+    for index, word in enumerate(words):
+        if not strip_token_punct(word.text):
+            continue
+        if seen == consumed_tokens:
+            if max_seconds is not None and word.start - words[0].start > max_seconds:
+                return 0
+            return index
+        seen += 1
+    return 0
+
+
+def trim_leading_setup(start, window_words, max_seconds=3.5):
+    words = sorted(window_words, key=lambda word: (word.start, word.end))
+    words = [word for word in words if word.end > start + 0.01]
+    if not words:
+        return start, window_words
+    consumed = leading_setup_word_count(words, max_seconds=max_seconds)
+    if consumed <= 0:
+        return start, words
+    new_start = words[consumed].start
+    if new_start <= start or new_start >= words[-1].end:
+        return start, words
+    trimmed = [word for word in words if word.end > new_start + 0.01]
+    if len(trimmed) < 2:
+        return start, words
+    return new_start, trimmed
+
+
+def is_filler_word(text):
+    token = strip_token_punct(text).lower()
+    return bool(token) and bool(FILLER_WORD_RE.match(token))
+
+
+def looks_like_question(text):
+    cleaned = normalize_whitespace(text)
+    if "?" in cleaned:
+        return True
+    lowered = LEADING_FILLER_RE.sub("", cleaned.lower()).strip()
+    if not lowered:
+        return False
+    if lowered.startswith(("where it gets", "here's where", "here is where")):
+        return False
+    if re.match(r"^(?:why|how|what|when|where|who|which)\b", lowered):
+        return True
+    if re.match(
+        r"^(?:do|does|did|is|are|was|were|can|could|would|should|"
+        r"will|have|has|had)\s+",
+        lowered,
+    ):
+        return True
+    return False
+
+
+def trim_to_nearby_trigger(
+    start,
+    window_words,
+    max_jump_seconds=2.5,
+    max_prefix_words=4,
+):
+    words = sorted(window_words, key=lambda word: (word.start, word.end))
+    words = [word for word in words if word.end > start + 0.01]
+    if len(words) < 3:
+        return start, window_words
+    for offset in range(1, min(len(words), max_prefix_words + 1)):
+        snippet = join_words(words[offset:offset + 5])
+        if not HOOK_START_RE.match(snippet):
+            continue
+        if words[offset].start - words[0].start > max_jump_seconds:
+            return start, words
+        new_start = words[offset].start
+        trimmed = [word for word in words if word.end > new_start + 0.01]
+        if len(trimmed) < 2 or new_start <= start or new_start >= words[-1].end:
+            return start, words
+        return new_start, trimmed
+    return start, words
+
+
+def has_sustained_tension(start, end, window_words):
+    duration = end - start
+    if duration <= LONG_DURATION_CUTOFF:
+        return True
+    words = sorted(
+        (
+            word
+            for word in window_words
+            if word.end > start + 0.01 and word.start < end - 0.01
+        ),
+        key=lambda word: (word.start, word.end),
+    )
+    if len(words) < 12:
+        return False
+    for prev_word, next_word in zip(words, words[1:]):
+        if next_word.start - prev_word.end > 1.5:
+            return False
+
+    blocks = []
+    cursor = start
+    while cursor < end - 0.2:
+        block_end = min(end, cursor + 6.0)
+        if end - block_end < 2.0:
+            block_end = end
+        blocks.append((cursor, block_end))
+        cursor = block_end
+    if len(blocks) < 2:
+        return False
+
+    for block_start, block_end in blocks:
+        block_words = [
+            word
+            for word in words
+            if word.end > block_start + 0.01 and word.start < block_end - 0.01
+        ]
+        if not block_words:
+            return False
+        span = max(0.5, block_end - block_start)
+        text = join_words(block_words)
+        density = count_words(text) / span
+        if density < 1.8:
+            return False
+        editorial_value, reward_labels, _ = score_editorial_hook(text)
+        has_signal = bool(
+            editorial_value > 0
+            or reward_labels
+            or TENSION_CUE_RE.search(text)
+            or QUESTION_RE.search(text)
+            or re.search(r"\d", text)
+        )
+        if not has_signal:
+            return False
+    return True
+
+
 def score_clip_shape(start, end, window_words, body_text):
     score = 0.0
     labels = []
     duration = end - start
-    if 20.0 <= duration <= 35.0:
-        score += 0.5
+    if TARGET_MIN_DURATION <= duration <= TARGET_MAX_DURATION:
+        score += 1.0
         labels.append("length")
-    elif duration > 45.0:
-        score -= 0.75
-        labels.append("long")
+    elif duration > LONG_DURATION_CUTOFF:
+        if has_sustained_tension(start, end, window_words):
+            score -= 0.25
+            labels.append("long_tension")
+        else:
+            score -= 3.0
+            labels.append("long_flat")
     elif duration > 40.0:
-        score -= 0.25
+        score -= 0.35
         labels.append("long")
+    elif duration > TARGET_MAX_DURATION:
+        score -= 0.10
+        labels.append("slightly_long")
     if window_words:
         last_text = window_words[-1].text
         last_token = last_text.strip(" \t\n\"'')]}\u00bb\u201d\u2019")
@@ -1198,9 +1508,11 @@ def score_candidate_words(start, end, window_words):
     hook_lower = hook_text.lower()
 
     hook_score = 0.0
-    if "?" in hook_text or QUESTION_RE.search(hook_lower):
+    has_question = looks_like_question(hook_text)
+    if has_question:
         hook_score += 1.5
-    if re.search(r"\d", hook_text):
+    has_digit = bool(re.search(r"\d", hook_text))
+    if has_digit:
         hook_score += 1.0
     if "%" in hook_text:
         hook_score += 0.5
@@ -1211,6 +1523,9 @@ def score_candidate_words(start, end, window_words):
         for match in HOOK_KEYWORD_RE.finditer(hook_lower)
     }
     hook_score += 1.0 * len(keyword_hits)
+    has_trigger = bool(HOOK_TRIGGER_RE.search(hook_lower))
+    if has_trigger:
+        hook_score += 0.5
     hook_score = min(hook_score, 7.0)
 
     hook_word_count = count_words(hook_text)
@@ -1224,7 +1539,21 @@ def score_candidate_words(start, end, window_words):
     else:
         intro_penalty = 0.0
 
-    editorial_score, _, _ = score_editorial_hook(hook_text)
+    setup_prefix_text, setup_tokens = setup_tokens_text(hook_words[:12])
+    if setup_tokens and SETUP_PREFIX_RE.match(setup_prefix_text):
+        intro_penalty -= 1.25
+
+    editorial_score, reward_labels, _ = score_editorial_hook(hook_text)
+    if not (
+        has_question
+        or has_digit
+        or keyword_hits
+        or has_trigger
+        or editorial_score > 0
+        or reward_labels
+    ):
+        intro_penalty -= 0.75
+
     body_words = [word for word in window_words if word.start >= start + 5.0]
     shape_score, _ = score_clip_shape(
         start, end, window_words, join_words(body_words)
@@ -1256,6 +1585,14 @@ def build_candidate_from_words(start, end, window_words):
     end = float(end)
     if end <= start or not window_words:
         return None
+    trimmed_start, trimmed_words = trim_leading_setup(start, window_words)
+    if trimmed_words and trimmed_start > start and trimmed_start < end - 0.01:
+        start = trimmed_start
+        window_words = trimmed_words
+    trigger_start, trigger_words = trim_to_nearby_trigger(start, window_words)
+    if trigger_words and trigger_start > start and trigger_start < end - 0.01:
+        start = trigger_start
+        window_words = trigger_words
     metrics = score_candidate_words(start, end, window_words)
     if metrics["word_count"] == 0:
         return None
@@ -1370,6 +1707,10 @@ def find_clips_with_clipsai(video_path, config):
         candidate = build_candidate_from_range(start, end, words)
         if candidate is None:
             continue
+        if candidate.duration + 1e-6 < config.min_dur:
+            continue
+        if candidate.duration > config.max_dur + 1e-6:
+            continue
         seen.add(key)
         candidates.append(candidate)
 
@@ -1413,22 +1754,49 @@ def split_into_phrases(words, max_phrase_words=18, pause_threshold=0.35):
 
 def build_caption_candidates(words, config):
     phrases = split_into_phrases(words)
-    candidates = []
+    if not phrases:
+        return []
 
-    for start_index in range(len(phrases)):
-        start = phrases[start_index][0].start
-        window = []
-        for end_index in range(start_index, len(phrases)):
-            window.extend(phrases[end_index])
-            end = phrases[end_index][-1].end
+    phrase_ranges = []
+    cursor = 0
+    for phrase in phrases:
+        phrase_ranges.append((cursor, cursor + len(phrase) - 1))
+        cursor += len(phrase)
+
+    starts = set()
+    for (phrase_start, phrase_end), phrase in zip(phrase_ranges, phrases):
+        starts.add(phrase_start)
+        trim_words = leading_setup_word_count(phrase)
+        if trim_words > 0 and phrase_start + trim_words <= phrase_end:
+            starts.add(phrase_start + trim_words)
+        for offset in range(len(phrase)):
+            snippet = join_words(phrase[offset:offset + 5])
+            if HOOK_START_RE.match(snippet):
+                starts.add(phrase_start + offset)
+
+    candidates = []
+    for start_index in sorted(starts):
+        if start_index >= len(words):
+            continue
+        start = words[start_index].start
+        for phrase_start, phrase_end in phrase_ranges:
+            if phrase_end < start_index:
+                continue
+            end = words[phrase_end].end
             duration = end - start
             if duration > config.max_dur + 1e-6:
                 break
             if duration + 1e-6 < config.min_dur:
                 continue
+            window = words[start_index:phrase_end + 1]
             candidate = build_candidate_from_words(start, end, window)
-            if candidate is not None:
-                candidates.append(candidate)
+            if candidate is None:
+                continue
+            if candidate.duration + 1e-6 < config.min_dur:
+                continue
+            if candidate.duration > config.max_dur + 1e-6:
+                continue
+            candidates.append(candidate)
     return candidates
 
 
@@ -1466,6 +1834,9 @@ def truncate_at_word(text, max_chars):
 
 def clean_hook_text(text):
     hook = normalize_whitespace(text)
+    hook = normalize_whitespace(FILLER_REMOVAL_RE.sub(" ", hook))
+    hook = re.sub(r"\s+([,.;:!?])", r"\1", hook)
+    hook = re.sub(r"([,.;:!?])(?:\s*\1)+", r"\1", hook)
     for _ in range(3):
         stripped = LEADING_FILLER_RE.sub("", hook).strip()
         if stripped == hook:
@@ -1477,44 +1848,200 @@ def clean_hook_text(text):
     return hook
 
 
+def score_hook_sentence(sentence, index):
+    cleaned = clean_hook_text(sentence)
+    word_count = count_words(cleaned)
+    if word_count < 4:
+        return -10.0, cleaned
+    editorial_score, reward_labels, penalty_labels = score_editorial_hook(cleaned)
+    lower = cleaned.lower()
+    score = editorial_score
+    if looks_like_question(cleaned):
+        score += 1.75
+    if HOOK_TRIGGER_RE.search(lower):
+        score += 1.5
+    if HOOK_START_RE.match(lower.lstrip(" \"'(\u201c\u2018")):
+        score += 1.0
+    if re.search(r"\d", cleaned):
+        score += 0.75
+    if "%" in cleaned or "$" in cleaned:
+        score += 0.4
+    if 6 <= word_count <= 18:
+        score += 0.5
+    elif word_count > 22:
+        score -= 0.75
+    elif word_count < 5:
+        score -= 0.75
+    if reward_labels:
+        score += 0.5
+    if penalty_labels:
+        score -= 0.5
+    tokens = [
+        strip_token_punct(token).lower()
+        for token in cleaned.split()
+        if strip_token_punct(token)
+    ]
+    if tokens and SETUP_PREFIX_RE.match(" ".join(tokens)):
+        score -= 1.5
+    score -= 0.2 * index
+    return score, cleaned
+
+
+def split_title_sentences(text):
+    sentences = [
+        match.group(0).strip()
+        for match in SENTENCE_RE.finditer(text)
+        if match.group(0).strip()
+    ]
+    if len(sentences) == 1 and count_words(sentences[0]) > 24:
+        pieces = [
+            piece.strip()
+            for piece in re.split(r"[,;:]+", sentences[0])
+            if piece.strip()
+        ]
+        if len(pieces) > 1:
+            combined = []
+            current = ""
+            for piece in pieces:
+                proposal = (current + " " + piece).strip()
+                if count_words(proposal) > 20 and current:
+                    combined.append(current)
+                    current = piece
+                else:
+                    current = proposal
+            if current:
+                combined.append(current)
+            sentences = combined
+        else:
+            sentences = [truncate_at_word(sentences[0], 160)]
+    return sentences
+
+
 def extract_hook_line(transcript):
     text = normalize_whitespace(transcript)
     if not text:
         return "Watch this"
 
-    hook = ""
-    for match in SENTENCE_RE.finditer(text):
-        candidate = clean_hook_text(match.group(0))
-        if len(WORD_RE.findall(candidate)) >= 5:
-            hook = candidate
+    sentences = split_title_sentences(text)
+    best_hook = ""
+    best_score = -1e9
+    for index, sentence in enumerate(sentences[:12]):
+        score, cleaned = score_hook_sentence(sentence, index)
+        if score > best_score:
+            best_score = score
+            best_hook = cleaned
+
+    if not best_hook or count_words(best_hook) < 4:
+        for sentence in sentences:
+            cleaned = clean_hook_text(sentence)
+            if count_words(cleaned) >= 5:
+                best_hook = cleaned
+                break
+
+    if not best_hook or count_words(best_hook) < 4:
+        best_hook = clean_hook_text(" ".join(text.split()[:14]))
+
+    if len(best_hook) > 180:
+        best_hook = truncate_at_word(best_hook, 180)
+    return best_hook or "Watch this"
+
+
+def truncate_title(text, max_chars):
+    text = normalize_whitespace(text)
+    if len(text) <= max_chars:
+        return text
+    window = text[:max_chars + 1]
+    best_cut = -1
+    for index, char in enumerate(window[:max_chars]):
+        if char in ",;:?!.":
+            cut = window[:index + 1].rstrip()
+            if count_words(cut) >= 4 and len(cut) >= int(max_chars * 0.3):
+                best_cut = index
+    if best_cut > 0:
+        cut = window[:best_cut + 1].rstrip()
+        if count_words(cut) >= 4:
+            return cut
+    cut = text[:max_chars].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0].rstrip()
+    return cut
+
+
+def clean_title_end(text):
+    base = normalize_whitespace(text)
+    for _ in range(8):
+        updated = TITLE_TRAILING_DROP_RE.sub("", base).rstrip(" .,;:-")
+        if updated == base:
             break
-
-    if not hook or len(WORD_RE.findall(hook)) < 4:
-        hook = clean_hook_text(" ".join(text.split()[:14]))
-
-    if len(hook) > 180:
-        hook = truncate_at_word(hook, 180)
-    return hook or "Watch this"
+        base = updated
+    return base.rstrip(" .,;:-")
 
 
 def make_title_base(hook_line):
     base = normalize_whitespace(hook_line)
     base = re.sub(r"(?i)(?:\s*#shorts)+\s*$", "", base).strip()
-    base = truncate_at_word(base, TITLE_BASE_LIMIT)
-    base = re.sub(
-        r"(?i)(?:\s+(?:and|or|but|so|because|when|if|to|of|for|with|"
-        r"that|the|a|an))+\s*$",
-        "",
-        base,
-    )
-    base = base.rstrip(" .,;:-")
+    base = clean_hook_text(base)
+    base = truncate_title(base, TITLE_BASE_LIMIT)
+    base = clean_title_end(base)
+    if len(base) > TITLE_BASE_LIMIT:
+        base = clean_title_end(truncate_title(base, TITLE_BASE_LIMIT))
     if not base:
         base = "Watch this"
+    if base[0].islower():
+        base = base[0].upper() + base[1:]
     return base
 
 
 def build_title(hook_line):
-    return make_title_base(hook_line) + SHORTS_SUFFIX
+    title = make_title_base(hook_line) + SHORTS_SUFFIX
+    return title
+
+
+HOOK_LABEL_REASONS = {
+    "story": "opens inside a story scene",
+    "imagination": "invites the viewer to imagine",
+    "curiosity": "opens a curiosity gap",
+    "named_subject": "names a concrete person or company",
+    "authority": "cites a credible authority",
+    "discovery": "leads with a discovery",
+}
+
+
+def describe_hook(candidate, hook_line):
+    reasons = []
+    opening = normalize_whitespace(candidate.hook_text or hook_line)
+    _, reward_labels, penalty_labels = score_editorial_hook(opening)
+    if not reward_labels and hook_line:
+        _, reward_labels, penalty_labels = score_editorial_hook(hook_line)
+    for label in reward_labels:
+        key = label.split("x", 1)[0]
+        reason = HOOK_LABEL_REASONS.get(key)
+        if reason and reason not in reasons:
+            reasons.append(reason)
+        if len(reasons) >= 3:
+            break
+    lower = opening.lower()
+    if looks_like_question(opening):
+        reasons.append("asks a direct question")
+    if re.search(r"\d", opening):
+        reasons.append("uses a concrete number")
+    if HOOK_TRIGGER_RE.search(lower) and not any("curiosity" in item for item in reasons):
+        reasons.append("starts on a tension trigger")
+    duration = candidate.duration
+    if TARGET_MIN_DURATION <= duration <= TARGET_MAX_DURATION:
+        reasons.append("fits the 20 to 35 second retention window")
+    elif duration > LONG_DURATION_CUTOFF:
+        reasons.append("runs long but continuous tension earns the extra time")
+    else:
+        reasons.append("stays tight enough to hold pace")
+    transcript = candidate.transcript.rstrip()
+    if transcript and transcript[-1] in ".!?\u3002\uff01\uff1f":
+        reasons.append("ends on a complete thought")
+    if penalty_labels:
+        reasons.append("avoids setup and promo filler")
+    if not reasons:
+        reasons.append("starts quickly and lands a clear point")
+    return "; ".join(reasons[:5])
 
 
 def pick_hashtags(transcript):
@@ -1590,9 +2117,9 @@ def build_caption_chunks(
     window_words,
     clip_start,
     clip_end,
-    max_words=5,
-    max_chars=25,
-    max_duration=3.0,
+    max_words=CAPTION_MAX_WORDS,
+    max_chars=CAPTION_MAX_CHARS,
+    max_duration=CAPTION_MAX_DURATION,
 ):
     duration = max(0.0, clip_end - clip_start)
     relative_words = []
@@ -1627,7 +2154,7 @@ def build_caption_chunks(
             too_slow = (
                 candidate_words[-1].end - candidate_words[0].start
             ) > max_duration
-            if gap > 0.75 or too_long or too_many or too_slow:
+            if gap > 0.55 or too_long or too_many or too_slow:
                 flush()
         current.append(word)
         if ends_sentence(word.text) and (
@@ -1669,11 +2196,171 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,68,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,0,2,60,60,300,1
+Style: Default,DejaVu Sans,74,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,2,2,70,230,540,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+
+
+def build_original_timeline(window_words, clip_start, clip_end):
+    duration = max(0.0, clip_end - clip_start)
+    if duration <= 0:
+        return None
+    timeline_words = []
+    for word in sorted(window_words, key=lambda item: (item.start, item.end)):
+        if word.end <= clip_start + 0.005 or word.start >= clip_end - 0.005:
+            continue
+        start = max(0.0, word.start - clip_start)
+        end = min(duration, word.end - clip_start)
+        text = normalize_whitespace(word.text)
+        if not text or start >= duration:
+            continue
+        if end <= start:
+            end = min(duration, start + 0.08)
+        if end <= start:
+            start = max(0.0, end - 0.05)
+        timeline_words.append(
+            TimedWord(
+                start=round(start, 3),
+                end=round(end, 3),
+                text=text,
+            )
+        )
+    return PacingTimeline(
+        segments=[(round(clip_start, 3), round(clip_end, 3))],
+        words=timeline_words,
+        duration=round(duration, 3),
+        tightened=False,
+    )
+
+
+def build_tight_timeline(
+    window_words,
+    clip_start,
+    clip_end,
+    min_duration=None,
+    max_gap=MAX_PAUSE_GAP,
+    pause_threshold=PAUSE_CUT_THRESHOLD,
+):
+    clamped = []
+    for word in sorted(window_words, key=lambda item: (item.start, item.end)):
+        if word.end <= clip_start + 0.005 or word.start >= clip_end - 0.005:
+            continue
+        start = max(clip_start, word.start)
+        end = min(clip_end, word.end)
+        text = normalize_whitespace(word.text)
+        if not text or NON_SPEECH_RE.match(text):
+            continue
+        if end <= start:
+            end = min(clip_end, start + 0.08)
+        if end <= start:
+            continue
+        clamped.append(TimedWord(start=start, end=end, text=text))
+    if not clamped:
+        return None
+
+    kept = []
+    removed_fillers = 0
+    for word in clamped:
+        if is_filler_word(word.text):
+            removed_fillers += 1
+            continue
+        kept.append(word)
+    if not kept:
+        kept = clamped
+
+    segments = []
+    removed_pauses = 0
+    current_start = max(clip_start, kept[0].start - 0.05)
+    current_word_end = kept[0].end
+
+    for word in kept[1:]:
+        gap = word.start - current_word_end
+        if gap > max_gap:
+            if gap > pause_threshold:
+                removed_pauses += 1
+            segment_end = min(clip_end, current_word_end + SEGMENT_PAD)
+            if segment_end - current_start >= MIN_SEGMENT_DURATION:
+                segments.append((current_start, segment_end))
+            current_start = max(clip_start, word.start - SEGMENT_PAD)
+        current_word_end = word.end
+
+    tail_end = min(clip_end, current_word_end + SEGMENT_PAD)
+    if tail_end - current_start >= MIN_SEGMENT_DURATION:
+        segments.append((current_start, tail_end))
+    if not segments:
+        return None
+
+    rounded_segments = []
+    for segment_start, segment_end in segments:
+        segment_start = max(clip_start, round(segment_start, 3))
+        segment_end = min(clip_end, round(segment_end, 3))
+        if segment_end > segment_start + 0.01:
+            if rounded_segments and segment_start <= rounded_segments[-1][1] + 0.01:
+                rounded_segments[-1] = (
+                    rounded_segments[-1][0],
+                    max(rounded_segments[-1][1], segment_end),
+                )
+            else:
+                rounded_segments.append((segment_start, segment_end))
+    if not rounded_segments:
+        return None
+
+    duration = sum(end - start for start, end in rounded_segments)
+    if min_duration is not None and duration + 1e-6 < min_duration:
+        return None
+
+    timeline_words = []
+    segment_index = 0
+    out_cursor = 0.0
+    for word in kept:
+        while (
+            segment_index < len(rounded_segments)
+            and word.start > rounded_segments[segment_index][1] + 0.001
+        ):
+            out_cursor += (
+                rounded_segments[segment_index][1]
+                - rounded_segments[segment_index][0]
+            )
+            segment_index += 1
+        if segment_index >= len(rounded_segments):
+            break
+        segment_start, segment_end = rounded_segments[segment_index]
+        if word.end < segment_start - 0.001:
+            continue
+        out_start = out_cursor + max(0.0, word.start - segment_start)
+        out_end = out_cursor + min(segment_end - segment_start, word.end - segment_start)
+        if out_end <= out_start:
+            out_end = out_start + 0.05
+        timeline_words.append(
+            TimedWord(
+                start=round(out_start, 3),
+                end=round(out_end, 3),
+                text=word.text,
+            )
+        )
+
+    return PacingTimeline(
+        segments=rounded_segments,
+        words=timeline_words,
+        duration=round(duration, 3),
+        removed_fillers=removed_fillers,
+        removed_pauses=removed_pauses,
+        tightened=True,
+    )
+
+
+def map_source_time_to_output(source_time, segments):
+    out_cursor = 0.0
+    for segment_start, segment_end in segments:
+        length = segment_end - segment_start
+        if source_time <= segment_start:
+            return out_cursor
+        if source_time <= segment_end:
+            return out_cursor + (source_time - segment_start)
+        out_cursor += length
+    return out_cursor
 
 
 def write_ass_file(window_words, clip_start, clip_end, path):
@@ -1695,18 +2382,409 @@ def write_ass_file(window_words, clip_start, clip_end, path):
     return True
 
 
-def cut_clip(source_path, video_id, clip_index, start, end, window_words):
+_FACE_CASCADE = None
+_FACE_TRACK_WARNED = False
+
+
+def get_face_cascade():
+    global _FACE_CASCADE, _FACE_TRACK_WARNED
+    if cv2 is None:
+        if not _FACE_TRACK_WARNED:
+            LOG.info(
+                "OpenCV is not available. Using centered static vertical crop."
+            )
+            _FACE_TRACK_WARNED = True
+        return None
+    if _FACE_CASCADE is None:
+        try:
+            cascade_path = (
+                cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            )
+            _FACE_CASCADE = cv2.CascadeClassifier(cascade_path)
+        except Exception:
+            _FACE_CASCADE = False
+    if not _FACE_CASCADE:
+        if not _FACE_TRACK_WARNED:
+            LOG.info("Face detector could not load. Using centered static crop.")
+            _FACE_TRACK_WARNED = True
+        return None
+    try:
+        if _FACE_CASCADE.empty():
+            return None
+    except Exception:
+        return None
+    return _FACE_CASCADE
+
+
+def detect_face_track(video_path, clip_start, clip_end):
+    cascade = get_face_cascade()
+    if cascade is None:
+        return []
+    try:
+        capture = cv2.VideoCapture(str(video_path))
+    except Exception:
+        return []
+    if not capture.isOpened():
+        return []
+    samples = []
+    try:
+        seek_start = max(0.0, clip_start - 0.25)
+        capture.set(cv2.CAP_PROP_POS_MSEC, seek_start * 1000.0)
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        if not fps or fps != fps or fps <= 0:
+            fps = 30.0
+        step_frames = max(1, int(round(fps * 0.75)))
+        frame_index = 0
+        last_center = None
+        while True:
+            if not capture.grab():
+                break
+            sample_time = seek_start + frame_index / fps
+            if sample_time > clip_end + 0.25:
+                break
+            if frame_index % step_frames == 0:
+                ok, frame = capture.retrieve()
+                if not ok:
+                    break
+                height, width = frame.shape[:2]
+                if width <= 0 or height <= 0:
+                    frame_index += 1
+                    continue
+                scale = 1.0 if width <= 640 else 640.0 / float(width)
+                if scale < 1.0:
+                    small = cv2.resize(
+                        frame,
+                        (max(1, int(width * scale)), max(1, int(height * scale))),
+                    )
+                else:
+                    small = frame
+                smart_w = small.shape[1]
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                min_face = max(24, int(smart_w * 0.07))
+                faces = cascade.detectMultiScale(
+                    gray,
+                    scaleFactor=1.1,
+                    minNeighbors=5,
+                    minSize=(min_face, min_face),
+                )
+                if len(faces) > 0:
+                    candidates = []
+                    for x_pos, y_pos, face_w, face_h in faces:
+                        center_x = (x_pos + face_w / 2.0) / scale
+                        area = (face_w * face_h) / (scale * scale)
+                        candidates.append((center_x, area))
+                    chosen = None
+                    if last_center is not None:
+                        near = [
+                            item
+                            for item in candidates
+                            if abs(item[0] - last_center) <= width * 0.4
+                        ]
+                        if near:
+                            chosen = min(
+                                near, key=lambda item: abs(item[0] - last_center)
+                            )
+                    if chosen is None:
+                        chosen = max(candidates, key=lambda item: item[1])
+                    last_center = chosen[0]
+                    ratio = min(1.0, max(0.0, chosen[0] / float(width)))
+                    samples.append((sample_time, ratio))
+            frame_index += 1
+    except Exception:
+        LOG.debug("Face tracking failed for %s", video_path, exc_info=True)
+        return samples
+    finally:
+        try:
+            capture.release()
+        except Exception:
+            pass
+    return samples
+
+
+def simplify_track(points, epsilon):
+    if len(points) <= 2:
+        return list(points)
+
+    def recurse(segment):
+        if len(segment) <= 2:
+            return list(segment)
+        start_point = segment[0]
+        end_point = segment[-1]
+        t0, x0 = start_point
+        t1, x1 = end_point
+        max_deviation = -1.0
+        split_index = 0
+        for index in range(1, len(segment) - 1):
+            point_t, point_x = segment[index]
+            if t1 == t0:
+                expected = x0
+            else:
+                expected = x0 + (x1 - x0) * (point_t - t0) / (t1 - t0)
+            deviation = abs(point_x - expected)
+            if deviation > max_deviation:
+                max_deviation = deviation
+                split_index = index
+        if max_deviation > epsilon:
+            left = recurse(segment[: split_index + 1])
+            right = recurse(segment[split_index:])
+            return left[:-1] + right
+        return [start_point, end_point]
+
+    return recurse(points)
+
+
+def build_crop_x_expression(keyframes, max_x):
+    if not keyframes or max_x <= 0:
+        return None
+    cleaned = []
+    for point_t, point_x in keyframes:
+        clamped = min(max(0.0, float(point_x)), max_x)
+        if cleaned and abs(point_t - cleaned[-1][0]) < 0.01:
+            cleaned[-1] = (point_t, clamped)
+        else:
+            cleaned.append((point_t, clamped))
+    if not cleaned:
+        return None
+    if max(abs(point_x - cleaned[0][1]) for _, point_x in cleaned) < 1.5:
+        return "%.1f" % cleaned[0][1]
+    expr = "%.1f" % cleaned[-1][1]
+    for index in range(len(cleaned) - 2, -1, -1):
+        t0, x0 = cleaned[index]
+        t1, x1 = cleaned[index + 1]
+        span = t1 - t0
+        if span <= 0.001:
+            continue
+        linear = "%.1f+(%.1f)*(t-%.3f)/%.3f" % (x0, x1 - x0, t0, span)
+        expr = "if(lt(t,%.3f),%s,%s)" % (t1, linear, expr)
+    return "max(0,min(%.1f,%s))" % (max_x, expr)
+
+
+def probe_video_size(path):
+    try:
+        output = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+                str(path),
+            ],
+            text=True,
+        ).strip()
+        width_text, height_text = output.splitlines()[0].lower().split("x")
+        return int(width_text), int(height_text)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return 0, 0
+
+
+def build_crop_filter(
+    source_path,
+    clip_start,
+    clip_end,
+    segments,
+    output_duration,
+    config,
+):
+    static_filter = (
+        "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)'"
+    )
+    if config is None or not config.face_tracking:
+        return static_filter, False
+    width, height = probe_video_size(source_path)
+    if width <= 0 or height <= 0:
+        return static_filter, False
+    crop_width = min(float(width), float(height) * 9.0 / 16.0)
+    crop_height = min(float(height), float(width) * 16.0 / 9.0)
+    max_x = max(0.0, float(width) - crop_width)
+    if max_x < 1.0:
+        return static_filter, False
+
+    samples = detect_face_track(source_path, clip_start, clip_end)
+    if not samples:
+        LOG.info("No face detected in clip range. Using centered static crop.")
+        return static_filter, False
+
+    mapped = []
+    for source_time, center_ratio in samples:
+        output_time = map_source_time_to_output(
+            min(max(source_time, clip_start), clip_end),
+            segments,
+        )
+        if output_time < -0.01 or output_time > output_duration + 0.01:
+            continue
+        target_center = center_ratio * float(width)
+        crop_left = min(max(0.0, target_center - crop_width / 2.0), max_x)
+        mapped.append(
+            (min(max(0.0, output_time), output_duration), crop_left)
+        )
+    if not mapped:
+        return static_filter, False
+    mapped.sort(key=lambda item: item[0])
+
+    # Collapse duplicate timestamps before smoothing.
+    collapsed = []
+    for point_t, point_x in mapped:
+        if collapsed and abs(point_t - collapsed[-1][0]) < 0.05:
+            collapsed[-1] = (
+                point_t,
+                (collapsed[-1][1] + point_x) / 2.0,
+            )
+        else:
+            collapsed.append((point_t, point_x))
+
+    smooth = []
+    for index, (point_t, point_x) in enumerate(collapsed):
+        values = []
+        for other_index, (other_t, other_x) in enumerate(collapsed):
+            if abs(other_t - point_t) <= 1.5:
+                values.append(other_x)
+        if values:
+            smooth.append((point_t, sum(values) / len(values)))
+        else:
+            smooth.append((point_t, point_x))
+
+    if smooth[0][0] > 0.05:
+        smooth.insert(0, (0.0, smooth[0][1]))
+    else:
+        smooth[0] = (0.0, smooth[0][1])
+    if smooth[-1][0] < output_duration - 0.05:
+        smooth.append((output_duration, smooth[-1][1]))
+    else:
+        smooth[-1] = (output_duration, smooth[-1][1])
+
+    epsilon = max(4.0, max_x * 0.025)
+    keyframes = simplify_track(smooth, epsilon)
+    while len(keyframes) > 14:
+        epsilon *= 1.5
+        keyframes = simplify_track(smooth, epsilon)
+    expression = build_crop_x_expression(keyframes, max_x)
+    if not expression:
+        return static_filter, False
+    tracked_filter = (
+        "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='%s'"
+        % expression
+    )
+    LOG.info(
+        "Face tracking found %d sample(s), using %d keyframe(s).",
+        len(samples),
+        len(keyframes),
+    )
+    return tracked_filter, True
+
+
+def build_segment_filter_complex(
+    segments,
+    seek_start,
+    video_filter,
+    subtitle_name,
+):
+    count = len(segments)
+    parts = []
+    parts.append(
+        "[0:v]split=%d%s"
+        % (count, "".join("[vsrc%d]" % index for index in range(count)))
+    )
+    parts.append(
+        "[0:a]asplit=%d%s"
+        % (count, "".join("[asrc%d]" % index for index in range(count)))
+    )
+    for index, (segment_start, segment_end) in enumerate(segments):
+        local_start = max(0.0, segment_start - seek_start)
+        local_end = max(local_start + 0.01, segment_end - seek_start)
+        span = max(0.01, local_end - local_start)
+        parts.append(
+            "[vsrc%d]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS[v%d]"
+            % (index, local_start, local_end, index)
+        )
+        audio_chain = (
+            "[asrc%d]atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS"
+            % (index, local_start, local_end)
+        )
+        if span > 0.10:
+            fade = 0.015
+            audio_chain += (
+                ",afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f"
+                % (fade, max(0.0, span - fade), fade)
+            )
+        audio_chain += "[a%d]" % index
+        parts.append(audio_chain)
+    concat_inputs = "".join(
+        "[v%d][a%d]" % (index, index) for index in range(count)
+    )
+    parts.append(
+        "%sconcat=n=%d:v=1:a=1[vcat][acat]" % (concat_inputs, count)
+    )
+    parts.append(
+        "[vcat]%s,ass=filename=%s[vout]"
+        % (video_filter, subtitle_name)
+    )
+    return ";".join(parts)
+
+
+def cut_clip(source_path, video_id, clip_index, start, end, window_words, config=None):
     duration = end - start
     output_path = WORK_DIR / ("%s_clip_%02d.mp4" % (video_id, clip_index))
     subtitle_path = WORK_DIR / ("%s_clip_%02d.ass" % (video_id, clip_index))
 
-    video_filter = "crop=ih*9/16:ih,scale=1080:1920"
+    timeline = None
+    if config is None or config.tighten_pacing:
+        min_duration = config.min_dur if config is not None else TARGET_MIN_DURATION
+        timeline = build_tight_timeline(
+            window_words,
+            start,
+            end,
+            min_duration=min_duration,
+        )
+        if timeline is None:
+            LOG.info(
+                "Tightened timeline for %s clip %d fell below %.1fs. "
+                "Using original timing.",
+                video_id,
+                clip_index,
+                min_duration,
+            )
+    if timeline is None:
+        timeline = build_original_timeline(window_words, start, end)
+    if timeline is None:
+        timeline = PacingTimeline(
+            segments=[(round(start, 3), round(end, 3))],
+            words=[],
+            duration=round(duration, 3),
+            tightened=False,
+        )
+
+    if timeline.tightened:
+        LOG.info(
+            "Tightened %s clip %d from %.2fs to %.2fs "
+            "(removed %d filler(s), %d pause(s)).",
+            video_id,
+            clip_index,
+            duration,
+            timeline.duration,
+            timeline.removed_fillers,
+            timeline.removed_pauses,
+        )
+
     has_subtitles = write_ass_file(
-        window_words,
-        start,
-        end,
+        timeline.words,
+        0.0,
+        timeline.duration,
         subtitle_path,
     )
+    crop_filter, _ = build_crop_filter(
+        source_path,
+        start,
+        end,
+        timeline.segments,
+        timeline.duration,
+        config,
+    )
+    video_filter = crop_filter + ",scale=1080:1920"
     if has_subtitles:
         video_filter += ",ass=filename=%s" % subtitle_path.name
     else:
@@ -1715,38 +2793,87 @@ def cut_clip(source_path, video_id, clip_index, start, end, window_words):
             video_id,
             clip_index,
         )
+    video_filter += ",format=yuv420p"
 
-    command = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-ss",
-        "%.3f" % start,
-        "-i",
-        source_path.name,
-        "-t",
-        "%.3f" % duration,
-        "-vf",
-        video_filter,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "22",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-movflags",
-        "+faststart",
-        output_path.name,
-    ]
+    if len(timeline.segments) == 1:
+        segment_start, segment_end = timeline.segments[0]
+        segment_duration = max(0.05, segment_end - segment_start)
+        command = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-ss",
+            "%.3f" % segment_start,
+            "-i",
+            source_path.name,
+            "-t",
+            "%.3f" % segment_duration,
+            "-vf",
+            video_filter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            output_path.name,
+        ]
+    else:
+        seek_start = max(0.0, timeline.segments[0][0] - 0.25)
+        seek_end = timeline.segments[-1][1] + 0.05
+        filter_complex = build_segment_filter_complex(
+            timeline.segments,
+            seek_start,
+            video_filter,
+            subtitle_path.name,
+        )
+        command = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-ss",
+            "%.3f" % seek_start,
+            "-i",
+            source_path.name,
+            "-t",
+            "%.3f" % max(0.05, seek_end - seek_start),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[acat]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            output_path.name,
+        ]
+
     run_command(
         command,
         "Rendering clip %d for %s with burned captions"
@@ -1938,10 +3065,12 @@ def queue_clips_for_video(video, config, queue, queue_dir):
                 candidate.start,
                 candidate.end,
                 window_words,
+                config,
             )
 
             hook_line = extract_hook_line(candidate.transcript)
             title = build_title(hook_line)
+            hook_reason = describe_hook(candidate, hook_line)
             description = build_description(
                 candidate, hook_line, video, config
             )
@@ -1963,18 +3092,20 @@ def queue_clips_for_video(video, config, queue, queue_dir):
                 "end_seconds": round(candidate.end, 3),
                 "title": title,
                 "hook_line": hook_line,
+                "hook_reason": hook_reason,
                 "description": description,
                 "queued_at_utc": queued_at,
             }
             staged.append((dest_path, entry))
             LOG.info(
-                "Queued clip %d/%d for %s: score=%.2f duration=%.2fs title=%r",
+                "Queued clip %d/%d for %s: score=%.2f duration=%.2fs title=%r why=%s",
                 clip_index,
                 len(selected),
                 video.video_id,
                 candidate.score,
                 candidate.duration,
                 title,
+                hook_reason,
             )
     except Exception:
         for dest_path, _ in staged:
@@ -2085,6 +3216,7 @@ def drain_upload_queue(config, queue, queue_dir):
             "uploaded_short_url": short_url,
             "title": title,
             "hook_line": str(entry.get("hook_line", "")),
+            "hook_reason": str(entry.get("hook_reason", "")),
         }
         try:
             append_upload_log(row)

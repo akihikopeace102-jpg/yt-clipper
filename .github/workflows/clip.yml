@@ -51,7 +51,7 @@ jobs:
       - name: Install base Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "yt-dlp[default]" requests
+          python -m pip install "yt-dlp[default]" requests opencv-python-headless
 
       - name: Install ClipsAI and WhisperX
         if: ${{ inputs.fast_fallback != true }}
@@ -104,6 +104,8 @@ jobs:
           RUN_TIME_BUDGET_MINUTES: "30"
           MIN_CLIP_SCORE: "6.5"
           DAILY_UPLOAD_LIMIT: "10"
+          FACE_TRACKING: "1"
+          TIGHTEN_PACING: "1"
           YT_COOKIES_FILE: /tmp/cookies.txt
           USE_FAST_FALLBACK: ${{ inputs.fast_fallback && '1' || '0' }}
           TARGET_URL: ${{ inputs.target_url }}
