@@ -78,6 +78,109 @@ QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 HOOK_KEYWORD_RE = re.compile(r"\b(?:never|stop|mistake|secret)\b", re.IGNORECASE)
+
+# Editorial hook signals learned from the best and worst performing Shorts.
+# Rewards: story scenarios, imagination, curiosity gaps, named people.
+# Penalties: news intros, meeting jargon, report stats, how-tos, product promos.
+EDITORIAL_REWARD_PATTERNS = (
+    (
+        "story",
+        re.compile(
+            r"\b(?:someone (?:walks|comes|shows|steps) (?:up|in|over)|"
+            r"walks? up to|true story|so (?:this|there was)|"
+            r"let me tell you|i (?:just )?(?:want|wanted|need|needed|had|have) "
+            r"to (?:buy|sell|tell|show|try|ask))\b",
+            re.IGNORECASE,
+        ),
+        2.0,
+    ),
+    (
+        "imagination",
+        re.compile(
+            r"\b(?:imagine|picture this|you can imagine|think about it)\b",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+    (
+        "curiosity",
+        re.compile(
+            r"\b(?:here'?s where|here'?s why|here'?s how|here'?s what|"
+            r"where it gets|here'?s the thing|turns? out|it turns out|"
+            r"you won'?t believe|wait (?:until|for it)|what happens next|"
+            r"nobody (?:knows|talks|tells)|the (?:secret|truth|reason|catch)|"
+            r"secret|hidden|this is where)\b",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+    (
+        "named_subject",
+        re.compile(
+            r"\b(?:here'?s|meet|this is)\s+[a-z]+(?:\s+[a-z]+){0,2}\s+"
+            r"(?:from|at)\s+[a-z0-9]+",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+)
+
+EDITORIAL_PENALTY_PATTERNS = (
+    (
+        "news_intro",
+        re.compile(
+            r"\b(?:welcome (?:back )?to|news recap|in today'?s "
+            r"(?:video|episode|show)|let'?s get started|thanks for watching|"
+            r"don'?t forget to subscribe)\b",
+            re.IGNORECASE,
+        ),
+        2.0,
+    ),
+    (
+        "jargon",
+        re.compile(
+            r"\b(?:where do we stand|stop,? start,? (?:and )?continue|"
+            r"action items?|takeaways?|circle back|stakeholders?|roadmap|"
+            r"synerg(?:y|ies)|alignment|kpis?|key performance|per employee|"
+            r"headcount|quarterly)\b",
+            re.IGNORECASE,
+        ),
+        1.75,
+    ),
+    (
+        "report_stats",
+        re.compile(
+            r"\b(?:the total [a-z ]{1,30}? is|median\b|statistics show|"
+            r"according to|data shows|research shows|survey (?:found|shows)|"
+            r"report (?:found|shows)|on average)\b",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+    (
+        "procedural",
+        re.compile(
+            r"\b(?:if you (?:update|click|open|go|change|set|enable|disable|"
+            r"install|use)|step (?:one|two|three|\d)|click on|"
+            r"make sure (?:to|you)|you can (?:use|set|change|enable|disable)|"
+            r"how to)\b",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+    (
+        "promo",
+        re.compile(
+            r"\b(?:waterproof|sneakers?|coupon|discount|promo code|"
+            r"link in (?:the )?(?:bio|description)|shop now|buy now|"
+            r"order now|sponsored|our sponsor|use code|% off|limited time|"
+            r"available now|pre-?order)\b",
+            re.IGNORECASE,
+        ),
+        1.75,
+    ),
+)
+
 NON_SPEECH_RE = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\)|[\s\u266a\u266b\u266c])+$")
 SENTENCE_RE = re.compile(r"[^.!?\u3002\uff01\uff1f]+[.!?\u3002\uff01\uff1f]*")
 LEADING_FILLER_RE = re.compile(
@@ -132,6 +235,7 @@ class Config:
     cta_text: str
     affiliate_url: str
     long_video_seconds: float
+    min_clip_score: float
 
 
 @dataclass
@@ -162,6 +266,7 @@ class ClipCandidate:
     hook_score: float
     density_score: float
     intro_penalty: float
+    editorial_score: float
 
     @property
     def duration(self):
@@ -224,6 +329,11 @@ def load_config():
         LOG.warning("LONG_VIDEO_FAST_FALLBACK_MINUTES cannot be negative. Using 45.")
         long_video_minutes = 45.0
 
+    min_clip_score = env_float("MIN_CLIP_SCORE", 6.5)
+    if min_clip_score < 0:
+        LOG.warning("MIN_CLIP_SCORE cannot be negative. Using 6.5.")
+        min_clip_score = 6.5
+
     return Config(
         min_dur=min_dur,
         max_dur=max_dur,
@@ -233,6 +343,7 @@ def load_config():
         cta_text=os.getenv("CTA_TEXT", "").strip(),
         affiliate_url=os.getenv("AFFILIATE_URL", "").strip(),
         long_video_seconds=long_video_minutes * 60.0,
+        min_clip_score=min_clip_score,
     )
 
 
@@ -801,6 +912,29 @@ def ends_sentence(text):
     return bool(stripped) and stripped[-1] in ".!?\u3002\uff01\uff1f\u2026"
 
 
+def score_editorial_hook(hook_text):
+    text = normalize_whitespace(hook_text)
+    if not text:
+        return 0.0, [], []
+    reward = 0.0
+    reward_labels = []
+    for label, pattern, weight in EDITORIAL_REWARD_PATTERNS:
+        hits = min(len(pattern.findall(text)), 2)
+        if hits:
+            reward += weight * hits
+            reward_labels.append(label if hits == 1 else "%sx%d" % (label, hits))
+    penalty = 0.0
+    penalty_labels = []
+    for label, pattern, weight in EDITORIAL_PENALTY_PATTERNS:
+        hits = min(len(pattern.findall(text)), 2)
+        if hits:
+            penalty += weight * hits
+            penalty_labels.append(label if hits == 1 else "%sx%d" % (label, hits))
+    reward = min(reward, 5.0)
+    penalty = min(penalty, 5.0)
+    return reward - penalty, reward_labels, penalty_labels
+
+
 def score_candidate_words(start, end, window_words):
     duration = end - start
     transcript = join_words(window_words)
@@ -849,7 +983,9 @@ def score_candidate_words(start, end, window_words):
     else:
         intro_penalty = 0.0
 
-    total_score = hook_score + density_score + intro_penalty
+    editorial_score, _, _ = score_editorial_hook(hook_text)
+
+    total_score = hook_score + density_score + intro_penalty + editorial_score
     return {
         "score": total_score,
         "transcript": transcript,
@@ -859,6 +995,7 @@ def score_candidate_words(start, end, window_words):
         "hook_score": hook_score,
         "density_score": density_score,
         "intro_penalty": intro_penalty,
+        "editorial_score": editorial_score,
     }
 
 
@@ -881,6 +1018,7 @@ def build_candidate_from_words(start, end, window_words):
         hook_score=metrics["hook_score"],
         density_score=metrics["density_score"],
         intro_penalty=metrics["intro_penalty"],
+        editorial_score=metrics["editorial_score"],
     )
 
 
@@ -900,8 +1038,18 @@ def overlap_ratio(first, second):
     return overlap / shorter
 
 
-def select_top_candidates(candidates, limit):
+def select_top_candidates(candidates, limit, min_score=0.0):
     ranked = sorted(candidates, key=lambda clip: (-clip.score, clip.start, clip.end))
+    if min_score > 0:
+        passing = [clip for clip in ranked if clip.score >= min_score]
+        if len(passing) != len(ranked):
+            LOG.info(
+                "Rejected %d of %d candidate(s) below MIN_CLIP_SCORE=%.2f.",
+                len(ranked) - len(passing),
+                len(ranked),
+                min_score,
+            )
+        ranked = passing
     selected = []
     for candidate in ranked:
         if any(overlap_ratio(candidate, chosen) > 0.2 for chosen in selected):
@@ -917,7 +1065,7 @@ def log_candidate_scores(candidates, selected):
     LOG.info("Scored %d candidate clip(s). Top candidates:", len(candidates))
     for rank, clip in enumerate(ranked[:5], start=1):
         LOG.info(
-            "  #%d %.2f-%.2fs score=%.2f hook=%.2f density=%.2f intro=%.2f wps=%.2f words=%d",
+            "  #%d %.2f-%.2fs score=%.2f hook=%.2f density=%.2f intro=%.2f editorial=%.2f wps=%.2f words=%d",
             rank,
             clip.start,
             clip.end,
@@ -925,6 +1073,7 @@ def log_candidate_scores(candidates, selected):
             clip.hook_score,
             clip.density_score,
             clip.intro_penalty,
+            clip.editorial_score,
             clip.density,
             clip.word_count,
         )
@@ -982,7 +1131,9 @@ def find_clips_with_clipsai(video_path, config):
         len(raw_clips),
         len(candidates),
     )
-    selected = select_top_candidates(candidates, config.max_clips)
+    selected = select_top_candidates(
+        candidates, config.max_clips, config.min_clip_score
+    )
     log_candidate_scores(candidates, selected)
     return selected, words
 
@@ -1040,7 +1191,9 @@ def find_clips_from_captions(video, config):
     LOG.info("Parsed %d caption words for %s.", len(words), video.video_id)
     candidates = build_caption_candidates(words, config)
     LOG.info("Built %d candidate clip(s) from captions.", len(candidates))
-    selected = select_top_candidates(candidates, config.max_clips)
+    selected = select_top_candidates(
+        candidates, config.max_clips, config.min_clip_score
+    )
     log_candidate_scores(candidates, selected)
     return selected, words
 
