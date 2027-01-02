@@ -484,16 +484,9 @@ def append_upload_log(row, path=UPLOADS_LOG_FILE):
         writer.writerow(row)
 
 
-def pacific_day_start_utc(now=None):
+def upload_window_start_utc(now=None):
     now = now or datetime.now(timezone.utc)
-    try:
-        from zoneinfo import ZoneInfo
-
-        local = now.astimezone(ZoneInfo("America/Los_Angeles"))
-    except Exception:
-        local = now.astimezone(timezone(timedelta(hours=-8)))
-    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return start.astimezone(timezone.utc)
+    return now - timedelta(hours=24)
 
 
 def count_uploads_since(start_utc, path=UPLOADS_LOG_FILE):
@@ -1938,14 +1931,14 @@ def main():
 
     try:
         if config.daily_upload_limit > 0:
-            day_start = pacific_day_start_utc()
-            used = count_uploads_since(day_start)
+            window_start = upload_window_start_utc()
+            used = count_uploads_since(window_start)
             if used >= config.daily_upload_limit:
                 LOG.warning(
-                    "Daily upload cap reached: %d upload(s) since %s "
+                    "Upload cap reached: %d upload(s) in the last 24h since %s "
                     "(DAILY_UPLOAD_LIMIT=%d). Skipping this run.",
                     used,
-                    day_start.isoformat().replace("+00:00", "Z"),
+                    window_start.isoformat().replace("+00:00", "Z"),
                     config.daily_upload_limit,
                 )
                 return 0
