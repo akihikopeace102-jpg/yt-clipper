@@ -27,8 +27,6 @@ jobs:
   clip:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CLIP_QUEUE_DIR: ${{ runner.temp }}/clip_queue
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -70,6 +68,8 @@ jobs:
           fi
 
       - name: Restore clip queue
+        env:
+          CLIP_QUEUE_DIR: ${{ runner.temp }}/clip_queue
         run: |
           mkdir -p "$CLIP_QUEUE_DIR/clips"
           if git fetch --depth=1 origin clip-queue 2>/dev/null; then
@@ -97,6 +97,7 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          CLIP_QUEUE_DIR: ${{ runner.temp }}/clip_queue
           YT_PRIVACY: public
           MAX_CLIPS_PER_SOURCE: "8"
           MAX_QUEUE_CLIPS: "16"
@@ -113,6 +114,7 @@ jobs:
       - name: Save clip queue
         if: always() && steps.clip.outcome != 'skipped'
         env:
+          CLIP_QUEUE_DIR: ${{ runner.temp }}/clip_queue
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
