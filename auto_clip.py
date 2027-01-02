@@ -87,8 +87,13 @@ EDITORIAL_REWARD_PATTERNS = (
         "story",
         re.compile(
             r"\b(?:someone (?:walks|comes|shows|steps) (?:up|in|over)|"
-            r"walks? up to|true story|so (?:this|there was)|"
-            r"let me tell you|i (?:just )?(?:want|wanted|need|needed|had|have) "
+            r"walks? up to|came up to|comes up to|true story|one day|"
+            r"last week|years ago|when i was|i was working|i remember|"
+            r"we were|he told me|she told me|they told me|this guy|"
+            r"this woman|my (?:friend|dad|mom|boss|brother|sister|kid|son|"
+            r"daughter|wife|husband|team|client|coworker)|we built|i built|"
+            r"i found|i discovered|so (?:this|there was)|let me tell you|"
+            r"i (?:just )?(?:want|wanted|need|needed|had|have) "
             r"to (?:buy|sell|tell|show|try|ask))\b",
             re.IGNORECASE,
         ),
@@ -97,7 +102,8 @@ EDITORIAL_REWARD_PATTERNS = (
     (
         "imagination",
         re.compile(
-            r"\b(?:imagine|picture this|you can imagine|think about it)\b",
+            r"\b(?:imagine|picture this|you can imagine|think about it|"
+            r"what if|suppose)\b",
             re.IGNORECASE,
         ),
         1.5,
@@ -106,10 +112,19 @@ EDITORIAL_REWARD_PATTERNS = (
         "curiosity",
         re.compile(
             r"\b(?:here'?s where|here'?s why|here'?s how|here'?s what|"
-            r"where it gets|here'?s the thing|turns? out|it turns out|"
-            r"you won'?t believe|wait (?:until|for it)|what happens next|"
-            r"nobody (?:knows|talks|tells)|the (?:secret|truth|reason|catch)|"
-            r"secret|hidden|this is where)\b",
+            r"where it gets|here'?s the thing|here'?s the crazy|"
+            r"the crazy thing|turns? out|it turns out|you won'?t believe|"
+            r"wait (?:until|for it)|what happens next|"
+            r"nobody (?:knows|talks|tells)|no one (?:knows|talks|tells)|"
+            r"what nobody|nobody tells you|"
+            r"the (?:secret|truth|reason|catch|kicker)|secret|hidden|"
+            r"this is where|the problem is|it gets weirder|that'?s when|"
+            r"little did|nobody expected|plot twist|mystery|unexplained|"
+            r"for (?:decades|centuries)|changed everything|blew my mind|"
+            r"mind[- ]blowing|actually works|first (?:ever|time)|"
+            r"the (?:craziest|weirdest|strangest|wildest|insane|biggest|"
+            r"smallest|fastest|slowest|hottest|coldest|most powerful|"
+            r"most dangerous|most expensive))\b",
             re.IGNORECASE,
         ),
         1.5,
@@ -123,6 +138,30 @@ EDITORIAL_REWARD_PATTERNS = (
         ),
         1.5,
     ),
+    (
+        "authority",
+        re.compile(
+            r"\b(?:researchers|scientists|engineers|professors|study|paper|"
+            r"team)\s+(?:at|from)\s+[a-z0-9]+",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
+    (
+        "discovery",
+        re.compile(
+            r"\b(?:(?:scientists|researchers|engineers|physicists|astronomers|"
+            r"biologists|chemists|archaeologists|a team|the team)"
+            r"(?:\s+(?:at|from)\s+[a-z0-9]+)?\s+"
+            r"(?:just |have |had |recently )?(?:found|discovered|built|"
+            r"created|invented|detected|observed|designed|made)|"
+            r"(?:found|discovered|built|created|invented) a new (?:species|"
+            r"planet|exoplanet|material|battery)|"
+            r"just (?:found|discovered)|new (?:species|planet|exoplanet))\b",
+            re.IGNORECASE,
+        ),
+        1.5,
+    ),
 )
 
 EDITORIAL_PENALTY_PATTERNS = (
@@ -131,7 +170,9 @@ EDITORIAL_PENALTY_PATTERNS = (
         re.compile(
             r"\b(?:welcome (?:back )?to|news recap|in today'?s "
             r"(?:video|episode|show)|let'?s get started|thanks for watching|"
-            r"don'?t forget to subscribe)\b",
+            r"don'?t forget to subscribe|hey guys|what'?s up guys|"
+            r"in this video|today we'?re going to|before we get started|"
+            r"quick announcement)\b",
             re.IGNORECASE,
         ),
         2.0,
@@ -142,7 +183,11 @@ EDITORIAL_PENALTY_PATTERNS = (
             r"\b(?:where do we stand|stop,? start,? (?:and )?continue|"
             r"action items?|takeaways?|circle back|stakeholders?|roadmap|"
             r"synerg(?:y|ies)|alignment|kpis?|key performance|per employee|"
-            r"headcount|quarterly)\b",
+            r"headcount|quarterly|at the end of the day|low hanging fruit|"
+            r"move the needle|deep dive|bandwidth|learnings|ideate|fiscal|"
+            r"year over year|yoy|roi|okrs?|ltv|cac|arr|mrr|go to market|"
+            r"product[- ]market fit|top of funnel|bottom line|net net|"
+            r"touch base|optics|north star)\b",
             re.IGNORECASE,
         ),
         1.75,
@@ -151,8 +196,11 @@ EDITORIAL_PENALTY_PATTERNS = (
         "report_stats",
         re.compile(
             r"\b(?:the total [a-z ]{1,30}? is|median\b|statistics show|"
-            r"according to|data shows|research shows|survey (?:found|shows)|"
-            r"report (?:found|shows)|on average)\b",
+            r"according to (?:a|the|new|recent)?\s*"
+            r"(?:report|study|survey|data|research)|data shows|"
+            r"research shows|survey (?:found|shows)|report (?:found|shows)|"
+            r"study (?:found|shows)|on average|the average|percent of|"
+            r"in total)\b",
             re.IGNORECASE,
         ),
         1.5,
@@ -163,7 +211,8 @@ EDITORIAL_PENALTY_PATTERNS = (
             r"\b(?:if you (?:update|click|open|go|change|set|enable|disable|"
             r"install|use)|step (?:one|two|three|\d)|click on|"
             r"make sure (?:to|you)|you can (?:use|set|change|enable|disable)|"
-            r"how to)\b",
+            r"how to|first you|then you|next you|you'?ll need|"
+            r"open up the|click the|navigate to|step by step|tutorial)\b",
             re.IGNORECASE,
         ),
         1.5,
@@ -174,11 +223,29 @@ EDITORIAL_PENALTY_PATTERNS = (
             r"\b(?:waterproof|sneakers?|coupon|discount|promo code|"
             r"link in (?:the )?(?:bio|description)|shop now|buy now|"
             r"order now|sponsored|our sponsor|use code|% off|limited time|"
-            r"available now|pre-?order)\b",
+            r"available now|pre-?order|use my link|sign up|free trial|"
+            r"just launched|on sale|hurry|limited stock|affiliate|"
+            r"brought to you by)\b",
             re.IGNORECASE,
         ),
         1.75,
     ),
+)
+
+CLIP_HYGIENE_PENALTY_RE = re.compile(
+    r"\b(?:like and subscribe|hit (?:the )?bell|comment below|"
+    r"link in (?:the )?(?:bio|description)|use (?:my|our) (?:link|code)|"
+    r"sponsored by|brought to you by|thanks to (?:our )?sponsor|"
+    r"thanks for watching|see you in the next (?:one|video))\b",
+    re.IGNORECASE,
+)
+
+DANGLING_END_RE = re.compile(
+    r"^(?:and|or|but|so|because|when|if|to|of|for|with|that|the|a|an|in|"
+    r"on|at|as|like|than|while|which|who|whose|where|how|why|what|is|are|"
+    r"was|were|be|been|being|have|has|had|will|would|could|should|can|may|"
+    r"might|must|do|does|did|not)$",
+    re.IGNORECASE,
 )
 
 NON_SPEECH_RE = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\)|[\s\u266a\u266b\u266c])+$")
@@ -272,6 +339,7 @@ class ClipCandidate:
     density_score: float
     intro_penalty: float
     editorial_score: float
+    shape_score: float
 
     @property
     def duration(self):
@@ -965,6 +1033,35 @@ def ends_sentence(text):
     return bool(stripped) and stripped[-1] in ".!?\u3002\uff01\uff1f\u2026"
 
 
+def score_clip_shape(start, end, window_words, body_text):
+    score = 0.0
+    labels = []
+    duration = end - start
+    if 20.0 <= duration <= 35.0:
+        score += 0.5
+        labels.append("length")
+    elif duration > 45.0:
+        score -= 0.75
+        labels.append("long")
+    elif duration > 40.0:
+        score -= 0.25
+        labels.append("long")
+    if window_words:
+        last_text = window_words[-1].text
+        last_token = last_text.strip(" \t\n\"'')]}\u00bb\u201d\u2019")
+        if ends_sentence(last_text):
+            score += 0.5
+            labels.append("clean_end")
+        elif last_token and DANGLING_END_RE.match(last_token):
+            score -= 0.75
+            labels.append("dangling_end")
+    hygiene_hits = min(len(CLIP_HYGIENE_PENALTY_RE.findall(body_text)), 2)
+    if hygiene_hits:
+        score -= 1.0 * hygiene_hits
+        labels.append("hygiene" if hygiene_hits == 1 else "hygienex%d" % hygiene_hits)
+    return score, labels
+
+
 def score_editorial_hook(hook_text):
     text = normalize_whitespace(hook_text)
     if not text:
@@ -1011,19 +1108,19 @@ def score_candidate_words(start, end, window_words):
 
     hook_score = 0.0
     if "?" in hook_text or QUESTION_RE.search(hook_lower):
-        hook_score += 2.0
-    if re.search(r"\d", hook_text):
         hook_score += 1.5
+    if re.search(r"\d", hook_text):
+        hook_score += 1.0
     if "%" in hook_text:
-        hook_score += 1.0
+        hook_score += 0.5
     if "$" in hook_text:
-        hook_score += 1.0
+        hook_score += 0.75
     keyword_hits = {
         match.group(0).lower()
         for match in HOOK_KEYWORD_RE.finditer(hook_lower)
     }
-    hook_score += 1.25 * len(keyword_hits)
-    hook_score = min(hook_score, 8.0)
+    hook_score += 1.0 * len(keyword_hits)
+    hook_score = min(hook_score, 7.0)
 
     hook_word_count = count_words(hook_text)
     hook_density = hook_word_count / 5.0
@@ -1037,8 +1134,18 @@ def score_candidate_words(start, end, window_words):
         intro_penalty = 0.0
 
     editorial_score, _, _ = score_editorial_hook(hook_text)
+    body_words = [word for word in window_words if word.start >= start + 5.0]
+    shape_score, _ = score_clip_shape(
+        start, end, window_words, join_words(body_words)
+    )
 
-    total_score = hook_score + density_score + intro_penalty + editorial_score
+    total_score = (
+        hook_score
+        + density_score
+        + intro_penalty
+        + editorial_score
+        + shape_score
+    )
     return {
         "score": total_score,
         "transcript": transcript,
@@ -1049,6 +1156,7 @@ def score_candidate_words(start, end, window_words):
         "density_score": density_score,
         "intro_penalty": intro_penalty,
         "editorial_score": editorial_score,
+        "shape_score": shape_score,
     }
 
 
@@ -1072,6 +1180,7 @@ def build_candidate_from_words(start, end, window_words):
         density_score=metrics["density_score"],
         intro_penalty=metrics["intro_penalty"],
         editorial_score=metrics["editorial_score"],
+        shape_score=metrics["shape_score"],
     )
 
 
@@ -1118,7 +1227,7 @@ def log_candidate_scores(candidates, selected):
     LOG.info("Scored %d candidate clip(s). Top candidates:", len(candidates))
     for rank, clip in enumerate(ranked[:5], start=1):
         LOG.info(
-            "  #%d %.2f-%.2fs score=%.2f hook=%.2f density=%.2f intro=%.2f editorial=%.2f wps=%.2f words=%d",
+            "  #%d %.2f-%.2fs score=%.2f hook=%.2f density=%.2f intro=%.2f editorial=%.2f shape=%.2f wps=%.2f words=%d",
             rank,
             clip.start,
             clip.end,
@@ -1127,6 +1236,7 @@ def log_candidate_scores(candidates, selected):
             clip.density_score,
             clip.intro_penalty,
             clip.editorial_score,
+            clip.shape_score,
             clip.density,
             clip.word_count,
         )
