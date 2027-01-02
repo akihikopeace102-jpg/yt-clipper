@@ -21,7 +21,7 @@ import subprocess
 import sys
 from collections import Counter, deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -225,6 +225,10 @@ logging.basicConfig(
 LOG = logging.getLogger("auto_clip")
 
 
+class UploadLimitReached(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class Config:
     min_dur: float
@@ -236,6 +240,7 @@ class Config:
     affiliate_url: str
     long_video_seconds: float
     min_clip_score: float
+    daily_upload_limit: int
 
 
 @dataclass
@@ -334,6 +339,11 @@ def load_config():
         LOG.warning("MIN_CLIP_SCORE cannot be negative. Using 6.5.")
         min_clip_score = 6.5
 
+    daily_upload_limit = env_int("DAILY_UPLOAD_LIMIT", 10)
+    if daily_upload_limit < 0:
+        LOG.warning("DAILY_UPLOAD_LIMIT cannot be negative. Using 10.")
+        daily_upload_limit = 10
+
     return Config(
         min_dur=min_dur,
         max_dur=max_dur,
@@ -344,6 +354,7 @@ def load_config():
         affiliate_url=os.getenv("AFFILIATE_URL", "").strip(),
         long_video_seconds=long_video_minutes * 60.0,
         min_clip_score=min_clip_score,
+        daily_upload_limit=daily_upload_limit,
     )
 
 
@@ -402,6 +413,48 @@ def append_upload_log(row, path=UPLOADS_LOG_FILE):
         if not has_content:
             writer.writeheader()
         writer.writerow(row)
+
+
+def pacific_day_start_utc(now=None):
+    now = now or datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        local = now.astimezone(ZoneInfo("America/Los_Angeles"))
+    except Exception:
+        local = now.astimezone(timezone(timedelta(hours=-8)))
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(timezone.utc)
+
+
+def count_uploads_since(start_utc, path=UPLOADS_LOG_FILE):
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError:
+        return 0
+    count = 0
+    for row in rows:
+        raw = (row.get("timestamp_utc") or "").strip()
+        if not raw:
+            continue
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if stamp >= start_utc:
+            count += 1
+    return count
+
+
+def is_upload_limit_error(text):
+    lowered = (text or "").lower()
+    return (
+        "uploadlimitexceeded" in lowered
+        or "exceeded the number of videos" in lowered
+    )
 
 
 def feed_urls(channel_id):
@@ -1570,6 +1623,10 @@ def upload_clip(access_token, clip_path, title, description, privacy):
         timeout=60,
     )
     if init_response.status_code not in (200, 201):
+        if is_upload_limit_error(init_response.text):
+            raise UploadLimitReached(
+                "YouTube upload limit reached: %s" % init_response.text[:300]
+            )
         raise RuntimeError(
             "YouTube upload session failed (%s): %s"
             % (init_response.status_code, init_response.text[:1000])
@@ -1590,6 +1647,10 @@ def upload_clip(access_token, clip_path, title, description, privacy):
             timeout=(30, 900),
         )
     if response.status_code not in (200, 201):
+        if is_upload_limit_error(response.text):
+            raise UploadLimitReached(
+                "YouTube upload limit reached: %s" % response.text[:300]
+            )
         raise RuntimeError(
             "YouTube upload failed (%s): %s"
             % (response.status_code, response.text[:1000])
@@ -1682,13 +1743,24 @@ def process_video(video, config, access_token):
             candidate.duration,
             title,
         )
-        youtube_id = upload_clip(
-            access_token,
-            clip_path,
-            title,
-            description,
-            config.privacy,
-        )
+        try:
+            youtube_id = upload_clip(
+                access_token,
+                clip_path,
+                title,
+                description,
+                config.privacy,
+            )
+        except UploadLimitReached:
+            if uploaded == 0:
+                raise
+            LOG.warning(
+                "Upload limit reached during %s after %d clip(s). "
+                "Keeping the partial uploads and marking the source processed.",
+                video.video_id,
+                uploaded,
+            )
+            break
         short_url = (
             "https://www.youtube.com/shorts/%s" % youtube_id
             if youtube_id
@@ -1740,6 +1812,18 @@ def main():
     )
 
     try:
+        if config.daily_upload_limit > 0:
+            day_start = pacific_day_start_utc()
+            used = count_uploads_since(day_start)
+            if used >= config.daily_upload_limit:
+                LOG.warning(
+                    "Daily upload cap reached: %d upload(s) since %s "
+                    "(DAILY_UPLOAD_LIMIT=%d). Skipping this run.",
+                    used,
+                    day_start.isoformat().replace("+00:00", "Z"),
+                    config.daily_upload_limit,
+                )
+                return 0
         reset_work_dir()
         processed = load_processed()
         processed_set = set(processed)
@@ -1769,6 +1853,14 @@ def main():
         LOG.info("Processing %s: %s", job.video_id, job.title)
         try:
             uploaded = process_video(job, config, access_token)
+        except UploadLimitReached as exc:
+            LOG.warning(
+                "Upload cap reached for %s before any upload. "
+                "It was not marked as processed: %s",
+                job.video_id,
+                exc,
+            )
+            return 0
         except Exception:
             LOG.exception(
                 "Processing failed for %s. It was not marked as processed.",
