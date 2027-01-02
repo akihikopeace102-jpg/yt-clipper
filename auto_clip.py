@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
@@ -270,8 +271,9 @@ DANGLING_END_RE = re.compile(
 NON_SPEECH_RE = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\)|[\s\u266a\u266b\u266c])+$")
 SENTENCE_RE = re.compile(r"[^.!?\u3002\uff01\uff1f]+[.!?\u3002\uff01\uff1f]*")
 LEADING_FILLER_RE = re.compile(
-    r"^(?:so|and|but|well|now|okay|ok|anyway|basically|honestly|"
-    r"you know|i mean)\b[\s,;:]*",
+    r"^(?:so|and|but|well|now|okay|ok|yeah|yep|yup|right|alright|"
+    r"anyway|basically|honestly|you know|i mean|i think|i guess|"
+    r"i read that|i heard that|i would say|i feel like)\b[\s,;:]*",
     re.IGNORECASE,
 )
 
@@ -338,6 +340,12 @@ TITLE_TRAILING_DROP_RE = re.compile(
     r"we'?re|they'?re|"
     r"he'?s|she'?s|this is|and then|into|about|from|by|during|over|"
     r"under|between|after|before|without|within|through)\s*$"
+)
+TITLE_WEAK_OPENERS_RE = re.compile(
+    r"^(?:yeah|yep|yup|well|so|okay|ok|right|alright|i think|i guess|"
+    r"i read|i would say|we were talking|there was like|"
+    r"this actually goes|it'?s like|you know|kind of|sort of|window)\b",
+    re.IGNORECASE,
 )
 
 STOPWORDS = frozenset(
@@ -1834,15 +1842,22 @@ def truncate_at_word(text, max_chars):
 
 def clean_hook_text(text):
     hook = normalize_whitespace(text)
+    hook = re.sub(r"^[>\u00bb]+\s*", "", hook)
     hook = normalize_whitespace(FILLER_REMOVAL_RE.sub(" ", hook))
+    for _ in range(3):
+        reduced = re.sub(r"(?i)\b([a-z']+)(?:\s+\1\b)+", r"\1", hook)
+        if reduced == hook:
+            break
+        hook = reduced
+    hook = normalize_whitespace(hook)
     hook = re.sub(r"\s+([,.;:!?])", r"\1", hook)
     hook = re.sub(r"([,.;:!?])(?:\s*\1)+", r"\1", hook)
-    for _ in range(3):
+    for _ in range(5):
         stripped = LEADING_FILLER_RE.sub("", hook).strip()
         if stripped == hook:
             break
         hook = stripped
-    hook = hook.lstrip(",;:- ")
+    hook = hook.lstrip(",;:- >")
     if hook:
         hook = hook[0].upper() + hook[1:]
     return hook
@@ -1883,6 +1898,10 @@ def score_hook_sentence(sentence, index):
     ]
     if tokens and SETUP_PREFIX_RE.match(" ".join(tokens)):
         score -= 1.5
+    if TITLE_WEAK_OPENERS_RE.match(cleaned):
+        score -= 1.25
+    if cleaned.startswith(">>"):
+        score -= 1.0
     score -= 0.2 * index
     return score, cleaned
 
@@ -2416,88 +2435,98 @@ def get_face_cascade():
     return _FACE_CASCADE
 
 
-def detect_face_track(video_path, clip_start, clip_end):
+def detect_face_track(video_path, clip_start, clip_end, sample_fps=1.0):
     cascade = get_face_cascade()
     if cascade is None:
         return []
-    try:
-        capture = cv2.VideoCapture(str(video_path))
-    except Exception:
-        return []
-    if not capture.isOpened():
-        return []
+    frames_dir = None
     samples = []
     try:
-        seek_start = max(0.0, clip_start - 0.25)
-        capture.set(cv2.CAP_PROP_POS_MSEC, seek_start * 1000.0)
-        fps = capture.get(cv2.CAP_PROP_FPS)
-        if not fps or fps != fps or fps <= 0:
-            fps = 30.0
-        step_frames = max(1, int(round(fps * 0.75)))
-        frame_index = 0
+        if not WORK_DIR.exists():
+            WORK_DIR.mkdir(parents=True, exist_ok=True)
+        frames_dir = Path(tempfile.mkdtemp(prefix="faces_", dir=str(WORK_DIR)))
+        duration = max(0.25, clip_end - clip_start)
+        pattern = str(frames_dir / "frame_%04d.jpg")
+        command = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-ss",
+            "%.3f" % clip_start,
+            "-i",
+            str(video_path),
+            "-t",
+            "%.3f" % duration,
+            "-vf",
+            "fps=%.2f,scale='min(640,iw)':-2" % sample_fps,
+            "-q:v",
+            "3",
+            "-start_number",
+            "0",
+            pattern,
+        ]
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if completed.returncode != 0:
+            LOG.debug(
+                "Could not sample face frames: %s",
+                (completed.stdout or "")[-300:],
+            )
+            return []
+        frames = sorted(frames_dir.glob("frame_*.jpg"))
         last_center = None
-        while True:
-            if not capture.grab():
-                break
-            sample_time = seek_start + frame_index / fps
-            if sample_time > clip_end + 0.25:
-                break
-            if frame_index % step_frames == 0:
-                ok, frame = capture.retrieve()
-                if not ok:
-                    break
-                height, width = frame.shape[:2]
-                if width <= 0 or height <= 0:
-                    frame_index += 1
-                    continue
-                scale = 1.0 if width <= 640 else 640.0 / float(width)
-                if scale < 1.0:
-                    small = cv2.resize(
-                        frame,
-                        (max(1, int(width * scale)), max(1, int(height * scale))),
+        for index, frame_path in enumerate(frames):
+            frame = cv2.imread(str(frame_path))
+            if frame is None:
+                continue
+            height, width = frame.shape[:2]
+            if width <= 0 or height <= 0:
+                continue
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            min_face = max(24, int(width * 0.07))
+            faces = cascade.detectMultiScale(
+                gray,
+                scaleFactor=1.1,
+                minNeighbors=5,
+                minSize=(min_face, min_face),
+            )
+            if len(faces) == 0:
+                continue
+            candidates = [
+                (x_pos + face_w / 2.0, face_w * face_h)
+                for x_pos, y_pos, face_w, face_h in faces
+            ]
+            chosen = None
+            if last_center is not None:
+                near = [
+                    item
+                    for item in candidates
+                    if abs(item[0] - last_center) <= width * 0.4
+                ]
+                if near:
+                    chosen = min(
+                        near, key=lambda item: abs(item[0] - last_center)
                     )
-                else:
-                    small = frame
-                smart_w = small.shape[1]
-                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                min_face = max(24, int(smart_w * 0.07))
-                faces = cascade.detectMultiScale(
-                    gray,
-                    scaleFactor=1.1,
-                    minNeighbors=5,
-                    minSize=(min_face, min_face),
-                )
-                if len(faces) > 0:
-                    candidates = []
-                    for x_pos, y_pos, face_w, face_h in faces:
-                        center_x = (x_pos + face_w / 2.0) / scale
-                        area = (face_w * face_h) / (scale * scale)
-                        candidates.append((center_x, area))
-                    chosen = None
-                    if last_center is not None:
-                        near = [
-                            item
-                            for item in candidates
-                            if abs(item[0] - last_center) <= width * 0.4
-                        ]
-                        if near:
-                            chosen = min(
-                                near, key=lambda item: abs(item[0] - last_center)
-                            )
-                    if chosen is None:
-                        chosen = max(candidates, key=lambda item: item[1])
-                    last_center = chosen[0]
-                    ratio = min(1.0, max(0.0, chosen[0] / float(width)))
-                    samples.append((sample_time, ratio))
-            frame_index += 1
+            if chosen is None:
+                chosen = max(candidates, key=lambda item: item[1])
+            last_center = chosen[0]
+            ratio = min(1.0, max(0.0, chosen[0] / float(width)))
+            sample_time = clip_start + index / float(sample_fps)
+            if sample_time <= clip_end + 0.25:
+                samples.append((sample_time, ratio))
     except Exception:
         LOG.debug("Face tracking failed for %s", video_path, exc_info=True)
         return samples
     finally:
-        try:
-            capture.release()
-        except Exception:
-            pass
+        if frames_dir is not None:
+            shutil.rmtree(frames_dir, ignore_errors=True)
     return samples
 
 
